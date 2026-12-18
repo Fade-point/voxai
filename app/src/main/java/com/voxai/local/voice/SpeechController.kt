@@ -21,9 +21,12 @@ class SpeechController(
         fun onPartial(text: String)
         fun onFinal(text: String)
         fun onErrorCode(code: Int)
+        fun fluidFiles(): FluidFiles?
+        fun onEngineNotice(text: String)
     }
 
     private val appContext = context.applicationContext
+    private val fluid = FluidAsr(appContext)
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -43,13 +46,13 @@ class SpeechController(
 
                     override fun onDone(utteranceId: String?) {
                         speaking = false
-                        main.post { if (sessionActive) startRecognizer() }
+                        main.post { if (sessionActive) startCapture() }
                     }
 
                     @Deprecated("legacy callback")
                     override fun onError(utteranceId: String?) {
                         speaking = false
-                        main.post { if (sessionActive) startRecognizer() }
+                        main.post { if (sessionActive) startCapture() }
                     }
                 })
             }
@@ -59,7 +62,7 @@ class SpeechController(
 
     fun start() {
         sessionActive = true
-        if (!speaking) startRecognizer()
+        if (!speaking) startCapture()
     }
 
     fun stop() {
@@ -67,12 +70,14 @@ class SpeechController(
         speaking = false
         pending.clear()
         restart?.let { main.removeCallbacks(it) }
+        fluid.pause()
         stopRecognizer()
         tts?.stop()
     }
 
     fun release() {
         stop()
+        fluid.release()
         recognizer?.destroy()
         recognizer = null
         tts?.shutdown()
@@ -83,6 +88,7 @@ class SpeechController(
     fun speak(text: String) {
         val chunk = text.trim().take(MAX_SPOKEN)
         if (chunk.isEmpty()) return
+        fluid.pause()
         stopRecognizer()
         if (!ttsReady || tts == null) {
             pending.addLast(chunk)
@@ -121,6 +127,20 @@ class SpeechController(
     }
 
     override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+    private fun startCapture() {
+        if (!sessionActive || speaking) return
+        val files = listener.fluidFiles()
+        if (files != null && fluid.start(files, listener)) {
+            stopRecognizer()
+            return
+        }
+        if (files != null) {
+            listener.onEngineNotice("Fluid Speech Pro could not start. Using Android speech recognition.")
+        }
+        fluid.pause()
+        startRecognizer()
+    }
 
     private fun startRecognizer() {
         if (!sessionActive || speaking) return

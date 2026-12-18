@@ -148,6 +148,19 @@ class ModelRepository(private val context: Context) {
         return ModelRow(kind, title, present, if (present) file.length() else 0L, sha, trustedKind && present)
     }
 
+    fun sicoPaths(): Pair<String, String> {
+        return fileFor(ModelKind.SICO_GGUF).absolutePath to fileFor(ModelKind.SICO_MMPROJ).absolutePath
+    }
+
+    fun fluidPaths(): com.voxai.local.voice.FluidFiles {
+        return com.voxai.local.voice.FluidFiles(
+            encoder = fileFor(ModelKind.FLUID_ENCODER).absolutePath,
+            decoder = fileFor(ModelKind.FLUID_DECODER).absolutePath,
+            joiner = fileFor(ModelKind.FLUID_JOINER).absolutePath,
+            tokens = fileFor(ModelKind.FLUID_TOKENS).absolutePath,
+        )
+    }
+
     private fun fileFor(kind: ModelKind): File = when (kind) {
         ModelKind.SICO_GGUF -> File(root, "sico-gui.gguf")
         ModelKind.SICO_MMPROJ -> File(root, "sico-gui.mmproj")

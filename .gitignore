@@ -12,6 +12,8 @@ captures/
 *.idsig
 .DS_Store
 output/
+third_party/
+native/
 *.jks
 *.keystore
 *.p12

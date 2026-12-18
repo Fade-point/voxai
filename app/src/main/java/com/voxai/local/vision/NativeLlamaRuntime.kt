@@ -15,7 +15,6 @@ class NativeLlamaRuntime {
         if (!libraryLoaded) return NativeStatus(false, false, false, false)
         val probe = nativeProbe() ?: return NativeStatus(true, false, false, false)
         nativeConfigure(plan.threads, plan.contextTokens, plan.maxMemoryMb)
-        nativeCacheResolve("system", "cold")
         val linked = probe.getOrElse(0) { 0 } == 1 && nativeStatus() == 0
         return NativeStatus(
             libraryLoaded = true,
@@ -38,15 +37,37 @@ class NativeLlamaRuntime {
         return nativeValidateGguf(path)
     }
 
+    fun setModels(gguf: String, mmproj: String) {
+        if (libraryLoaded) nativeSetModels(gguf, mmproj)
+    }
+
+    fun clearModels() {
+        if (libraryLoaded) nativeSetModels("", "")
+    }
+
     fun resetCache() {
         if (libraryLoaded) nativeResetCache()
     }
 
-    fun generateOrNull(prompt: String): String? {
+    fun requestStop() {
+        if (libraryLoaded) nativeRequestStop()
+    }
+
+    fun clearStop() {
+        if (libraryLoaded) nativeClearStop()
+    }
+
+    fun generateOrNull(
+        system: String,
+        user: String,
+        systemHash: String,
+        imageHash: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+    ): String? {
         if (!libraryLoaded) return null
-        val probe = nativeProbe() ?: return null
-        if (probe.getOrElse(0) { 0 } != 1 || nativeStatus() != 0) return null
-        return nativeGenerate(prompt)
+        return nativeGenerate(system, user, systemHash, imageHash, rgb, width, height)
     }
 
     private external fun nativeProbe(): IntArray
@@ -55,7 +76,18 @@ class NativeLlamaRuntime {
     private external fun nativeCacheResolve(systemHash: String, imageHash: String): IntArray
     private external fun nativeResetCache()
     private external fun nativeStatus(): Int
-    private external fun nativeGenerate(prompt: String): String?
+    private external fun nativeSetModels(gguf: String, mmproj: String)
+    private external fun nativeRequestStop()
+    private external fun nativeClearStop()
+    private external fun nativeGenerate(
+        system: String,
+        user: String,
+        systemHash: String,
+        imageHash: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+    ): String?
 
     companion object {
         private val libraryLoaded: Boolean = try {

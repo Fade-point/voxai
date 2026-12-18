@@ -1,33 +1,129 @@
 #include <jni.h>
 
+#include "llama.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
+
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
 constexpr int kSlots = 2;
-constexpr int kNotLinked = 2;
+constexpr int kBatch = 512;
+constexpr int kMaxNew = 384;
+constexpr int kTextHeadroom = 768;
 
 struct Slot {
     std::string system_hash;
     std::string image_hash;
+    llama_pos prefix_end = 0;
     bool occupied = false;
     std::uint64_t stamp = 0;
 };
 
+struct Engine {
+    llama_model* model = nullptr;
+    llama_context* ctx = nullptr;
+    mtmd_context* vision = nullptr;
+    llama_sampler* sampler = nullptr;
+    std::string gguf;
+    std::string mmproj;
+    int threads = 4;
+    int context = 3072;
+    int memory_mb = 3584;
+    int n_seq = 1;
+    bool gpu = false;
+    Slot slots[kSlots];
+    std::uint64_t tick = 0;
+};
+
 std::mutex g_mu;
-Slot g_slots[kSlots];
-std::uint64_t g_tick = 0;
-int g_threads = 4;
-int g_context = 3072;
-int g_memory_mb = 3584;
+Engine g;
+std::once_flag g_backend_once;
+std::atomic<int> g_stop{0};
+int g_opencl_device = 0;
+int g_hexagon_device = 0;
+
+void quiet_log(enum ggml_log_level, const char*, void*) {}
+
+bool abort_requested(void*) {
+    return g_stop.load(std::memory_order_relaxed) != 0;
+}
 
 bool readable(const char* path) {
     return path != nullptr && path[0] != '\0' && access(path, R_OK) == 0;
+}
+
+void point_opencl_loader() {
+    const char* paths[] = {
+        "/vendor/lib64/libOpenCL.so",
+        "/system/vendor/lib64/libOpenCL.so",
+        "/system/lib64/libOpenCL.so",
+    };
+    for (const char* path : paths) {
+        if (readable(path)) {
+            setenv("OCL_ICD_FILENAMES", path, 1);
+            return;
+        }
+    }
+}
+
+void scan_devices() {
+    g_opencl_device = 0;
+    g_hexagon_device = 0;
+    const size_t count = ggml_backend_dev_count();
+    for (size_t i = 0; i < count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev == nullptr) continue;
+        const char* name = ggml_backend_dev_name(dev);
+        const char* desc = ggml_backend_dev_description(dev);
+        std::string blob;
+        if (name != nullptr) blob += name;
+        blob.push_back(' ');
+        if (desc != nullptr) blob += desc;
+        for (char& ch : blob) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        const auto type = ggml_backend_dev_type(dev);
+        if (blob.find("hexagon") != std::string::npos || blob.find("htp") != std::string::npos) {
+            g_hexagon_device = 1;
+        }
+        if (blob.find("opencl") != std::string::npos ||
+            blob.find("adreno") != std::string::npos ||
+            type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+            type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            if (blob.find("cpu") == std::string::npos || blob.find("opencl") != std::string::npos) {
+                g_opencl_device = 1;
+            }
+        }
+    }
+}
+
+void ensure_backend() {
+    std::call_once(g_backend_once, [] {
+        point_opencl_loader();
+        llama_log_set(quiet_log, nullptr);
+        mtmd_log_set(quiet_log, nullptr);
+        mtmd_helper_log_set(quiet_log, nullptr);
+        llama_backend_init();
+        scan_devices();
+    });
+}
+
+std::string copy_string(JNIEnv* env, jstring value) {
+    if (value == nullptr) return {};
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) return {};
+    std::string copy(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return copy;
 }
 
 int validate_gguf(const char* path) {
@@ -47,47 +143,318 @@ int validate_gguf(const char* path) {
     return 0;
 }
 
-std::string copy_string(JNIEnv* env, jstring value) {
-    if (value == nullptr) return {};
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) return {};
-    std::string copy(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return copy;
+void clear_slots() {
+    for (auto& slot : g.slots) slot = Slot{};
+    g.tick = 0;
+}
+
+void unload() {
+    if (g.sampler != nullptr) {
+        llama_sampler_free(g.sampler);
+        g.sampler = nullptr;
+    }
+    if (g.vision != nullptr) {
+        mtmd_free(g.vision);
+        g.vision = nullptr;
+    }
+    if (g.ctx != nullptr) {
+        llama_free(g.ctx);
+        g.ctx = nullptr;
+    }
+    if (g.model != nullptr) {
+        llama_model_free(g.model);
+        g.model = nullptr;
+    }
+    g.n_seq = 1;
+    clear_slots();
+}
+
+llama_context* make_context(llama_model* model, int context, int n_seq, int threads, bool gpu) {
+    llama_context_params params = llama_context_default_params();
+    params.n_ctx = static_cast<std::uint32_t>(context) * static_cast<std::uint32_t>(n_seq);
+    params.n_batch = kBatch;
+    params.n_ubatch = kBatch;
+    params.n_seq_max = static_cast<std::uint32_t>(n_seq);
+    params.n_threads = threads;
+    params.n_threads_batch = threads;
+    params.offload_kqv = gpu;
+    params.op_offload = gpu;
+    params.swa_full = n_seq > 1;
+    params.kv_unified = false;
+    params.no_perf = true;
+    params.abort_callback = abort_requested;
+    params.abort_callback_data = nullptr;
+    return llama_init_from_model(model, params);
+}
+
+const char* load_model() {
+    if (g.gguf.empty() || g.mmproj.empty()) return "vox-error:no-model";
+    if (validate_gguf(g.gguf.c_str()) != 0 || validate_gguf(g.mmproj.c_str()) != 0) return "vox-error:load";
+    ensure_backend();
+        const bool want_gpu = g_opencl_device == 1;
+        try {
+            llama_model_params model_params = llama_model_default_params();
+            model_params.n_gpu_layers = want_gpu ? -1 : 0;
+            g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
+            if (g.model == nullptr && want_gpu) {
+                model_params.n_gpu_layers = 0;
+                g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
+            }
+            if (g.model == nullptr) return "vox-error:load";
+            const bool gpu = model_params.n_gpu_layers != 0;
+
+            g.ctx = nullptr;
+            try {
+                g.ctx = make_context(g.model, g.context, 2, g.threads, gpu);
+                g.n_seq = 2;
+            } catch (...) {
+                g.ctx = nullptr;
+            }
+            if (g.ctx == nullptr) {
+                g.ctx = make_context(g.model, g.context, 1, g.threads, false);
+                g.n_seq = 1;
+                g.gpu = false;
+            } else {
+                g.gpu = gpu;
+            }
+            if (g.ctx == nullptr) {
+                unload();
+                return "vox-error:load";
+            }
+        llama_set_abort_callback(g.ctx, abort_requested, nullptr);
+
+        mtmd_context_params vision_params = mtmd_context_params_default();
+        vision_params.use_gpu = g.gpu;
+        vision_params.print_timings = false;
+        vision_params.n_threads = g.threads;
+        vision_params.warmup = false;
+        vision_params.image_max_tokens = g.context > kTextHeadroom ? g.context - kTextHeadroom : 256;
+        vision_params.media_marker = mtmd_default_marker();
+        g.vision = mtmd_init_from_file(g.mmproj.c_str(), g.model, vision_params);
+        if (g.vision == nullptr) {
+            unload();
+            return "vox-error:load";
+        }
+
+        llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
+        sampler_params.no_perf = true;
+        g.sampler = llama_sampler_chain_init(sampler_params);
+        if (g.sampler == nullptr) {
+            unload();
+            return "vox-error:load";
+        }
+        llama_sampler_chain_add(g.sampler, llama_sampler_init_greedy());
+        clear_slots();
+        return nullptr;
+    } catch (...) {
+        unload();
+        return "vox-error:load";
+    }
+}
+
+const char* ensure_loaded() {
+    const bool same = g.model != nullptr && g.ctx != nullptr && g.vision != nullptr && g.sampler != nullptr;
+    if (same) return nullptr;
+    unload();
+    return load_model();
+}
+
+std::string without_marker(std::string text, const std::string& marker) {
+    if (marker.empty()) return text;
+    std::size_t at = 0;
+    while ((at = text.find(marker, at)) != std::string::npos) {
+        text.replace(at, marker.size(), " ");
+    }
+    return text;
+}
+
+int eval_chunks(
+    const std::string& text,
+    bool add_special,
+    mtmd_bitmap* bitmap,
+    llama_pos n_past,
+    llama_seq_id seq,
+    bool logits_last,
+    llama_pos* out_pos) {
+    mtmd_input_chunks* chunks = mtmd_input_chunks_init();
+    if (chunks == nullptr) return -1;
+    mtmd_input_text input;
+    input.text = text.c_str();
+    input.text_len = text.size();
+    input.add_special = add_special;
+    input.parse_special = true;
+    const mtmd_bitmap* bitmaps[1] = {bitmap};
+    const int rc_tok = mtmd_tokenize(
+        g.vision,
+        chunks,
+        &input,
+        bitmap != nullptr ? bitmaps : nullptr,
+        bitmap != nullptr ? 1 : 0);
+    if (rc_tok != 0) {
+        mtmd_input_chunks_free(chunks);
+        return rc_tok;
+    }
+    const int rc = mtmd_helper_eval_chunks(
+        g.vision,
+        g.ctx,
+        chunks,
+        n_past,
+        seq,
+        kBatch,
+        logits_last,
+        out_pos);
+    mtmd_input_chunks_free(chunks);
+    return rc;
+}
+
+std::string sample_tokens(llama_pos pos, llama_seq_id seq) {
+    const llama_vocab* vocab = llama_model_get_vocab(g.model);
+    llama_sampler_reset(g.sampler);
+    llama_batch_ext* batch = llama_batch_ext_init(g.ctx);
+    if (batch == nullptr) return "vox-error:decode";
+    std::string out;
+    out.reserve(512);
+    for (int i = 0; i < kMaxNew; ++i) {
+        if (g_stop.load(std::memory_order_relaxed) != 0) {
+            llama_batch_ext_free(batch);
+            return "vox-error:stopped";
+        }
+        const llama_token id = llama_sampler_sample(g.sampler, g.ctx, -1);
+        llama_sampler_accept(g.sampler, id);
+        if (llama_vocab_is_eog(vocab, id)) break;
+        char piece[256];
+        const int n = llama_token_to_piece(vocab, id, piece, static_cast<int32_t>(sizeof(piece)), 0, true);
+        if (n > 0) out.append(piece, piece + n);
+        if (out.find("</tool_call>") != std::string::npos || out.size() > 6000) break;
+        llama_batch_ext_clear(batch);
+        const int32_t idx = llama_batch_ext_add_token(batch, seq, id);
+        if (idx < 0) {
+            llama_batch_ext_free(batch);
+            return out.empty() ? "vox-error:decode" : out;
+        }
+        llama_batch_ext_set_pos(batch, idx, &pos);
+        llama_batch_ext_set_output_logits(batch, idx, true);
+        if (llama_process(g.ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+            llama_batch_ext_free(batch);
+            return out.empty() ? "vox-error:decode" : out;
+        }
+        pos += 1;
+    }
+    llama_batch_ext_free(batch);
+    return out;
+}
+
+int pick_slot(const std::string& system_hash, const std::string& image_hash, bool* warm) {
+    const int limit = g.n_seq >= 2 ? kSlots : 1;
+    int hit = -1;
+    for (int i = 0; i < limit; ++i) {
+        if (g.slots[i].occupied && g.slots[i].system_hash == system_hash && g.slots[i].image_hash == image_hash &&
+            g.slots[i].prefix_end > 0) {
+            hit = i;
+            break;
+        }
+    }
+    if (hit >= 0) {
+        g.slots[hit].stamp = ++g.tick;
+        *warm = true;
+        return hit;
+    }
+    int chosen = -1;
+    for (int i = 0; i < limit; ++i) {
+        if (!g.slots[i].occupied) {
+            chosen = i;
+            break;
+        }
+    }
+    if (chosen < 0) {
+        chosen = 0;
+        for (int i = 1; i < limit; ++i) {
+            if (g.slots[i].stamp < g.slots[chosen].stamp) chosen = i;
+        }
+    }
+    *warm = false;
+    return chosen;
+}
+
+std::string generate(
+    const std::string& system,
+    const std::string& user,
+    const std::string& system_hash,
+    const std::string& image_hash,
+    const std::vector<unsigned char>& rgb,
+    int width,
+    int height) {
+    if (const char* error = ensure_loaded()) return error;
+    if (g_stop.load(std::memory_order_relaxed) != 0) return "vox-error:stopped";
+    if (width <= 0 || height <= 0 || rgb.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3) {
+        return "vox-error:image";
+    }
+
+    const std::string marker = mtmd_default_marker();
+    std::string prefix = system;
+    if (prefix.find(marker) == std::string::npos) {
+        prefix.push_back('\n');
+        prefix += marker;
+        prefix.push_back('\n');
+    }
+    const std::string user_text = without_marker(user, marker);
+    bool warm = false;
+    const int slot_index = pick_slot(system_hash, image_hash, &warm);
+    Slot& slot = g.slots[slot_index];
+    const llama_seq_id seq = slot_index;
+    llama_memory_t memory = llama_get_memory(g.ctx);
+
+    if (warm) {
+        if (!llama_memory_seq_rm(memory, seq, slot.prefix_end, -1)) warm = false;
+    }
+    if (!warm) {
+        llama_memory_seq_rm(memory, seq, 0, -1);
+        mtmd_bitmap* bitmap = mtmd_bitmap_init(
+            static_cast<std::uint32_t>(width),
+            static_cast<std::uint32_t>(height),
+            rgb.data());
+        if (bitmap == nullptr) return "vox-error:image";
+        mtmd_bitmap_set_id(bitmap, image_hash.c_str());
+        llama_pos prefix_end = 0;
+        const int rc = eval_chunks(prefix, true, bitmap, 0, seq, false, &prefix_end);
+        mtmd_bitmap_free(bitmap);
+        if (g_stop.load(std::memory_order_relaxed) != 0) return "vox-error:stopped";
+        if (rc != 0 || prefix_end <= 0) {
+            slot = Slot{};
+            return "vox-error:context";
+        }
+        slot.occupied = true;
+        slot.system_hash = system_hash;
+        slot.image_hash = image_hash;
+        slot.prefix_end = prefix_end;
+        slot.stamp = ++g.tick;
+    }
+
+    llama_pos past = 0;
+    const int rc_user = eval_chunks(user_text, false, nullptr, slot.prefix_end, seq, true, &past);
+    if (g_stop.load(std::memory_order_relaxed) != 0) return "vox-error:stopped";
+    if (rc_user != 0) return "vox-error:context";
+    return sample_tokens(past, seq);
+}
+
+jstring result_string(JNIEnv* env, const std::string& value) {
+    return env->NewStringUTF(value.c_str());
 }
 
 }  // namespace
 
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeProbe(JNIEnv* env, jobject) {
-    const char* hexagon_paths[] = {
-        "/vendor/lib64/libcdsprpc.so",
-        "/vendor/lib64/libQnnHtp.so",
-        "/vendor/lib64/libQnnHtpV73Stub.so",
-        "/vendor/lib64/libQnnHtpV75Stub.so",
-        "/vendor/lib64/libQnnHtpV79Stub.so",
-        "/vendor/lib64/libhexagon_nn_skel.so",
-    };
-    const char* opencl_paths[] = {
-        "/vendor/lib64/libOpenCL.so",
-        "/system/vendor/lib64/libOpenCL.so",
-        "/system/lib64/libOpenCL.so",
-    };
+    ensure_backend();
     int hexagon = 0;
-    for (const char* path : hexagon_paths) {
-        if (readable(path)) {
-            hexagon = 1;
-            break;
-        }
-    }
-    int opencl = 0;
-    for (const char* path : opencl_paths) {
-        if (readable(path)) {
-            opencl = 1;
-            break;
-        }
-    }
-    jint values[3] = {0, hexagon, opencl};
+#if VOX_HEXAGON_BUILT
+    hexagon = g_hexagon_device;
+#else
+    (void)g_hexagon_device;
+    hexagon = 0;
+#endif
+    const int opencl = g_opencl_device;
+    jint values[3] = {1, hexagon, opencl};
     jintArray out = env->NewIntArray(3);
     if (out == nullptr) return nullptr;
     env->SetIntArrayRegion(out, 0, 3, values);
@@ -109,13 +476,16 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeConfigure(
     jint context,
     jint memory_mb) {
     std::lock_guard<std::mutex> lock(g_mu);
-    g_threads = threads > 0 ? threads : 4;
-    g_context = context > 0 ? context : 3072;
-    g_memory_mb = memory_mb > 0 ? memory_mb : 3584;
-    (void)g_threads;
-    (void)g_context;
-    (void)g_memory_mb;
-    return kNotLinked;
+    const int next_threads = threads > 0 ? threads : 4;
+    const int next_context = context > 256 ? context : 3072;
+    const int next_memory = memory_mb > 0 ? memory_mb : 3584;
+    if (g.model != nullptr && (next_threads != g.threads || next_context != g.context)) {
+        unload();
+    }
+    g.threads = next_threads;
+    g.context = next_context;
+    g.memory_mb = next_memory;
+    return 0;
 }
 
 extern "C" JNIEXPORT jintArray JNICALL
@@ -130,39 +500,9 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeCacheResolve(
     int warm = 0;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        int hit = -1;
-        for (int i = 0; i < kSlots; ++i) {
-            if (g_slots[i].occupied && g_slots[i].system_hash == system && g_slots[i].image_hash == image) {
-                hit = i;
-                break;
-            }
-        }
-        if (hit >= 0) {
-            g_slots[hit].stamp = ++g_tick;
-            slot = hit;
-            warm = 1;
-        } else {
-            int empty = -1;
-            for (int i = 0; i < kSlots; ++i) {
-                if (!g_slots[i].occupied) {
-                    empty = i;
-                    break;
-                }
-            }
-            int chosen = empty;
-            if (chosen < 0) {
-                chosen = 0;
-                for (int i = 1; i < kSlots; ++i) {
-                    if (g_slots[i].stamp < g_slots[chosen].stamp) chosen = i;
-                }
-            }
-            g_slots[chosen].occupied = true;
-            g_slots[chosen].system_hash = system;
-            g_slots[chosen].image_hash = image;
-            g_slots[chosen].stamp = ++g_tick;
-            slot = chosen;
-            warm = 0;
-        }
+        bool is_warm = false;
+        slot = pick_slot(system, image, &is_warm);
+        warm = is_warm ? 1 : 0;
     }
     jint values[2] = {slot, warm};
     jintArray out = env->NewIntArray(2);
@@ -174,18 +514,71 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeCacheResolve(
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeResetCache(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(g_mu);
-    for (auto& slot : g_slots) {
-        slot = Slot{};
+    if (g.ctx != nullptr) {
+        llama_memory_clear(llama_get_memory(g.ctx), true);
     }
-    g_tick = 0;
+    clear_slots();
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeStatus(JNIEnv*, jobject) {
-    return kNotLinked;
+    return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_voxai_local_vision_NativeLlamaRuntime_nativeSetModels(JNIEnv* env, jobject, jstring gguf, jstring mmproj) {
+    const std::string weights = copy_string(env, gguf);
+    const std::string projector = copy_string(env, mmproj);
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (weights != g.gguf || projector != g.mmproj) {
+        unload();
+        g.gguf = weights;
+        g.mmproj = projector;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_voxai_local_vision_NativeLlamaRuntime_nativeRequestStop(JNIEnv*, jobject) {
+    g_stop.store(1, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_voxai_local_vision_NativeLlamaRuntime_nativeClearStop(JNIEnv*, jobject) {
+    g_stop.store(0, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_voxai_local_vision_NativeLlamaRuntime_nativeGenerate(JNIEnv*, jobject, jstring) {
-    return nullptr;
+Java_com_voxai_local_vision_NativeLlamaRuntime_nativeGenerate(
+    JNIEnv* env,
+    jobject,
+    jstring system,
+    jstring user,
+    jstring system_hash,
+    jstring image_hash,
+    jbyteArray rgb,
+    jint width,
+    jint height) {
+    if (rgb == nullptr || width <= 0 || height <= 0) return result_string(env, "vox-error:image");
+    const jsize length = env->GetArrayLength(rgb);
+    const std::int64_t need = static_cast<std::int64_t>(width) * static_cast<std::int64_t>(height) * 3;
+    if (need <= 0 || need != static_cast<std::int64_t>(length) || need > 64 * 1024 * 1024) {
+        return result_string(env, "vox-error:image");
+    }
+    std::vector<unsigned char> pixels(static_cast<std::size_t>(length));
+    env->GetByteArrayRegion(rgb, 0, length, reinterpret_cast<jbyte*>(pixels.data()));
+    if (env->ExceptionCheck()) return nullptr;
+    const std::string system_copy = copy_string(env, system);
+    const std::string user_copy = copy_string(env, user);
+    const std::string system_key = copy_string(env, system_hash);
+    const std::string image_key = copy_string(env, image_hash);
+    std::string output;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        try {
+            output = generate(system_copy, user_copy, system_key, image_key, pixels, width, height);
+        } catch (...) {
+            output = "vox-error:decode";
+        }
+    }
+    return result_string(env, output);
 }
