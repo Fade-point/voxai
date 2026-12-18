@@ -269,7 +269,7 @@ The Android recognizer requests `EXTRA_PREFER_OFFLINE`, partial results, and one
 3. Expanded width with no separating hinge → unfolded two panes.
 4. Anything else, including medium width → `Posture.COVER`, `PaneMode.SINGLE`.
 
-`VoxHome` renders that mode. Single is one scrolling column. Two panes put Listen and the command field on the left and status plus safety on the right. Tabletop puts status on the top half and Listen on the bottom half, with a gap for the hinge. `VoxTheme` uses Material 3 dynamic color (`dynamicDarkColorScheme` / `dynamicLightColorScheme`) and the rounded shapes in `VoxTheme.kt`.
+`VoxHome` renders that mode. Single is one scrolling column. Two panes put Listen and the command field on the left and status plus safety on the right. Tabletop puts status on the top half and Listen on the bottom half, with a gap for the hinge. `VoxTheme` follows Bright, Dark, or System. System uses the phone night mode. Dynamic color is repaired against `VoxPalettes` when a foreground fails contrast.
 
 `VoxOnboarding` is eight steps stored in `OnboardingStore` (`voxai_prefs` / `onboarding_done`). `VoxModels` lists the six `ModelKind` rows and takes an optional expected SHA-256.
 
@@ -277,7 +277,7 @@ The Android recognizer requests `EXTRA_PREFER_OFFLINE`, partial results, and one
 
 `OverlayController` adds two `TYPE_ACCESSIBILITY_OVERLAY` windows.
 
-The pill (`PillView`) is touchable, not focusable, and wrap-content. It starts centered under the status bar (`centerIfNeeded`). Dragging the transcript area past touch slop turns off auto-center and updates `WindowManager.LayoutParams` x/y. `WaveformView` draws five bars, cyan and blue (`#3DDCFF`, `#2F6BFF`) while listening. The confirm state shows `ConfirmationCopy.banner` and a yellow progress bar. Stop calls `onStop`, which is `VoxRuntime.stopListening`. A stop flash paints `stop_red` for 180 ms on the pill and a translucent red full-screen flash for 220 ms.
+The pill (`PillView`) is touchable, not focusable, and wrap-content. It starts centered under the status bar (`centerIfNeeded`). Dragging the transcript area past touch slop turns off auto-center and updates `WindowManager.LayoutParams` x/y. `WaveformView` draws five bars from the active palette while listening. The confirm state shows `ConfirmationCopy.banner` and a progress bar. Stop calls `onStop`, which is `VoxRuntime.stopListening`. That ends the foreground session, cancels the recognizer, and leaves the pill idle. A user stop does not paint the screen red and does not schedule another capture. `VoxSessionService` returns `START_NOT_STICKY`, so the system does not recreate it with a null intent.
 
 The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass through to the app underneath. `showTap` draws a blue fill and a white ring that expands and fades over 520 ms. `annotate` draws a red circle around the node bounds and a yellow arrow, and keeps it for 4 seconds. `onScreenChanged` (configuration change) recenters the pill and clears ripples.
 

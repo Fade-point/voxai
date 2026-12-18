@@ -31,7 +31,7 @@ Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smalle
 
 The home screen, setup, and local models include a Bright / Dark / System control. System follows the phone. The choice is stored in `voxai_prefs` on the device.
 
-The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move the pill. Stop flashes the screen red. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping. The Quick Settings tile (`VoxTileService`) starts or stops listening.
+The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move the pill. Stop, a spoken "stop", the notification action, the Quick Settings tile, and the in-app Stop button all end the session and leave the pill idle. They do not flash the screen red and they do not start listening again. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
 
 ## Module map
 
@@ -73,7 +73,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew test verifyNoForbiddenPermissions assembleRelease
 ```
 
-- `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`, `ThemeContrastTest`).
+- `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`, `ThemeContrastTest`, `ListenSessionTest`).
 - `verifyNoForbiddenPermissions` fails the build if the merged release manifest or the app sources gain a network permission or a banned client. `assembleRelease` depends on it.
 - `assembleRelease` also runs `buildLlamaAndroid` (`scripts/build-llama-android.sh`) before CMake links `libvoxruntime.so`.
 

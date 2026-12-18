@@ -27,6 +27,7 @@ Dark-mode contrast and an on-device theme switch. `versionCode=3`.
 
 - Dark surfaces no longer draw black text. Cards, fields, buttons, the pill, and the answer card use Material 3 foreground roles. Dynamic color is repaired when a pairing is below 4.5:1 for text or 3:1 for controls, and the static light and dark palettes are the fallback.
 - The tap ring and the locate arrow keep a dark halo so they stay visible on light screens.
+- Stop from the pill, a spoken "stop" or "cancel", the notification action, the Quick Settings tile, or the in-app button ends the session and stays idle. Cancelling the recognizer no longer counts as an error that flashes red and starts listening again. The microphone service is not sticky.
 
 ### Security
 

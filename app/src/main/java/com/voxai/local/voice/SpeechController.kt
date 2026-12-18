@@ -10,6 +10,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.voxai.local.core.voice.ListenSession
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -44,7 +45,8 @@ class SpeechController(
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var sessionActive = false
+    private val gate = ListenSession()
+    private var captureToken = 0L
     private var speaking = false
     private val pending = ArrayDeque<String>()
     private var restart: Runnable? = null
@@ -59,13 +61,13 @@ class SpeechController(
 
                     override fun onDone(utteranceId: String?) {
                         speaking = false
-                        main.post { if (sessionActive) startCapture() }
+                        main.post { resumeAfterSpeech() }
                     }
 
                     @Deprecated("legacy callback")
                     override fun onError(utteranceId: String?) {
                         speaking = false
-                        main.post { if (sessionActive) startCapture() }
+                        main.post { resumeAfterSpeech() }
                     }
                 })
             }
@@ -75,16 +77,20 @@ class SpeechController(
 
     /** Begin capture unless TTS is still speaking. */
     fun start() {
-        sessionActive = true
+        captureToken = gate.start()
         if (!speaking) startCapture()
     }
 
-    /** Stop capture and TTS. Does not release the engines. */
+    /**
+     * Stop capture and TTS. Does not release the engines.
+     * Later recognizer callbacks for this capture cannot open the microphone again.
+     */
     fun stop() {
-        sessionActive = false
+        captureToken = gate.stop()
         speaking = false
         pending.clear()
         restart?.let { main.removeCallbacks(it) }
+        restart = null
         fluid.pause()
         stopRecognizer()
         tts?.stop()
@@ -123,30 +129,48 @@ class SpeechController(
 
     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
-    override fun onEndOfSpeech() = Unit
+    override fun onEndOfSpeech() {
+        gate.shouldRestart(captureToken, ListenSession.EndKind.END_OF_SPEECH, null)
+    }
 
     override fun onError(error: Int) {
+        val token = captureToken
+        if (!gate.isLive(token)) return
+        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            listener.onErrorCode(error)
+            return
+        }
+        if (error == SpeechRecognizer.ERROR_CLIENT) return
         listener.onErrorCode(error)
-        if (!sessionActive || speaking) return
-        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return
-        scheduleRestart()
+        if (!speaking && gate.shouldRestart(token, ListenSession.EndKind.ERROR, error)) {
+            scheduleRestart(token)
+        }
     }
 
     override fun onResults(results: Bundle?) {
+        val token = captureToken
+        if (!gate.isLive(token)) return
         val text = firstText(results)
         if (!text.isNullOrEmpty()) listener.onFinal(text)
-        if (sessionActive && !speaking) scheduleRestart()
+        if (!speaking && gate.shouldRestart(token, ListenSession.EndKind.RESULT, null)) {
+            scheduleRestart(token)
+        }
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
+        if (!gate.isLive(captureToken)) return
         val text = firstText(partialResults) ?: return
         if (text.isNotEmpty()) listener.onPartial(text)
     }
 
     override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
+    private fun resumeAfterSpeech() {
+        if (gate.isLive(captureToken)) startCapture()
+    }
+
     private fun startCapture() {
-        if (!sessionActive || speaking) return
+        if (!gate.isLive(captureToken) || speaking) return
         val files = listener.fluidFiles()
         if (files != null && fluid.start(files, listener)) {
             stopRecognizer()
@@ -160,7 +184,7 @@ class SpeechController(
     }
 
     private fun startRecognizer() {
-        if (!sessionActive || speaking) return
+        if (!gate.isLive(captureToken) || speaking) return
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
             listener.onErrorCode(SpeechRecognizer.ERROR_CLIENT)
             return
@@ -186,9 +210,12 @@ class SpeechController(
         }
     }
 
-    private fun scheduleRestart() {
+    private fun scheduleRestart(token: Long) {
         restart?.let { main.removeCallbacks(it) }
-        val runnable = Runnable { startRecognizer() }
+        val runnable = Runnable {
+            if (!gate.isLive(token)) return@Runnable
+            startRecognizer()
+        }
         restart = runnable
         main.postDelayed(runnable, RESTART_DELAY_MS)
     }
