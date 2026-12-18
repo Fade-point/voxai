@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#151922</color>
-    <color name="pill_gray">#E62A2E36</color>
-    <color name="pill_text">#F4F7FB</color>
-    <color name="pill_muted">#B7C3D6</color>
-    <color name="wave_cyan">#3DDCFF</color>
-    <color name="wave_blue">#2F6BFF</color>
-    <color name="stop_red">#E5484D</color>
-    <color name="warn_yellow">#F5C542</color>
-    <color name="answer_card">#F21E2430</color>
+    <color name="pill_gray">#FF1E2430</color>
+    <color name="pill_text">#FFF4F7FB</color>
+    <color name="pill_muted">#FFC5D2E4</color>
+    <color name="wave_cyan">#FF3DDCFF</color>
+    <color name="wave_blue">#FF2F6BFF</color>
+    <color name="stop_red">#FFD32F2F</color>
+    <color name="warn_yellow">#FFF5C542</color>
+    <color name="answer_card">#FF151B27</color>
 </resources>

@@ -38,6 +38,8 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
     private val secureByPackage = HashMap<String, Boolean>()
     private var overlays: OverlayController? = null
     private var tornDown = false
+    private var lastWidthDp = -1
+    private var lastHeightDp = -1
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -47,6 +49,8 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
         runCatching { overlay.attach() }
             .onFailure { SafeLog.code("overlay.attach.fail") }
         overlays = overlay
+        lastWidthDp = resources.configuration.screenWidthDp
+        lastHeightDp = resources.configuration.screenHeightDp
         runtime.bridge = this
         runtime.onAccessibilityChanged(true)
         scope.launch {
@@ -225,7 +229,11 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
 
     private val callbacks = object : android.content.ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
-            overlays?.onScreenChanged()
+            val sizeChanged = newConfig.screenWidthDp != lastWidthDp || newConfig.screenHeightDp != lastHeightDp
+            lastWidthDp = newConfig.screenWidthDp
+            lastHeightDp = newConfig.screenHeightDp
+            if (sizeChanged) overlays?.onScreenChanged()
+            overlays?.applyTheme(newConfig)
         }
 
         override fun onLowMemory() {
