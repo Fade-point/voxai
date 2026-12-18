@@ -91,7 +91,7 @@ User-facing setup stays in `README.md`. Design stays in `ARCHITECTURE.md`. Threa
 
 Public classes, interfaces, objects, and functions in `core/src/main` and `app/src/main/java` use KDoc. Say what the type is for, and the invariant the caller must not break. Skip a comment that only repeats the identifier.
 
-`core/` must not import Android. `verifyNoForbiddenPermissions` scans `core/src/main` and `app/src/main` as text, including comments. Do not put banned network tokens or URL schemes in those files. Name the policy in words ("no network permission") instead of pasting an API type the scanner rejects.
+`core/` must not import Android. `verifyNetworkBoundary` scans `core/src/main` and `app/src/main` as text, including comments. Network client types belong only in `app/src/main/java/com/voxai/local/net`. Do not put those tokens in other source files.
 
 ### C++
 

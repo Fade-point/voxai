@@ -1,7 +1,7 @@
 package com.voxai.local.overlay
 
-import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
+import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -10,18 +10,26 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.text.TextUtils
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.voxai.local.R
+import com.voxai.local.core.overlay.OverlayDisplay
+import com.voxai.local.core.overlay.OverlayFlag
+import com.voxai.local.core.overlay.OverlayPlacement
+import com.voxai.local.core.overlay.OverlayWindowKind
+import com.voxai.local.core.overlay.OverlayWindows
 import com.voxai.local.core.theme.FeedbackMarks
 import com.voxai.local.core.theme.VoxPalette
 import com.voxai.local.core.theme.VoxPalettes
@@ -29,24 +37,31 @@ import com.voxai.local.core.theme.isSystemDark
 import com.voxai.local.core.tree.RectI
 import com.voxai.local.data.ThemeStore
 import com.voxai.local.ui.VoxUiState
+import com.voxai.local.util.SafeLog
 import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Pill and click-through feedback drawn as accessibility overlays.
+ * Pill and click-through feedback drawn in a system window.
  *
- * The pill is touchable and starts centered under the status bar. Dragging the
- * transcript past touch slop pins it. The feedback window is not touchable:
- * tap ripples and "where is" markers do not steal touches from the app below.
- * Bright and Dark palettes recolor the pill without moving it or stopping listening.
+ * [kind] is an accessibility overlay when the service is the host, and a
+ * draw-over window otherwise. The view root is a resumed lifecycle owner so
+ * a Compose view in this window can draw. The pill is touchable and starts
+ * centered under the status bar. Dragging the transcript past touch slop
+ * pins it. The feedback window is not touchable.
  */
-class OverlayController(private val service: AccessibilityService) {
-    private val windowManager = service.getSystemService(WindowManager::class.java)
-    private val pill = PillView(service)
-    private val feedback = FeedbackView(service)
+class OverlayController(
+    private val context: Context,
+    private val kind: OverlayWindowKind,
+) {
+    private var windowManager = context.getSystemService(WindowManager::class.java)
+    private val pill = PillView(context)
+    private val feedback = FeedbackView(context)
+    private val scope = OverlayWindowScope()
     private val pillParams = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, touchable = true)
     private val feedbackParams = overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, touchable = false)
     private var attached = false
+    private var listenersReady = false
     private var autoCenter = true
     private var dragOriginX = 0
     private var dragOriginY = 0
@@ -54,42 +69,103 @@ class OverlayController(private val service: AccessibilityService) {
     private var downRawY = 0f
     private var appliedDark: Boolean? = null
     private var lastState: VoxUiState? = null
-    private val themeStore = ThemeStore(service)
+    private var display = fallbackDisplay()
+    private var rebinding = false
+    private val themeStore = ThemeStore(context)
     private var stopThemeListen: (() -> Unit)? = null
+    private val displays = context.getSystemService(DisplayManager::class.java)
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) {
+            if (attached) onScreenChanged()
+        }
+        override fun onDisplayChanged(displayId: Int) {
+            if (attached && displayId == Display.DEFAULT_DISPLAY) onScreenChanged()
+        }
+    }
     /** Invoked by the pill Stop button. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
+    /** Last attach failure code, empty when the windows are up. */
+    var failureCode: String = ""
+        private set
 
     init {
         stopThemeListen = themeStore.listen { applyTheme() }
     }
 
-    /** Add the feedback window, then the pill. Safe to call once. */
-    fun attach() {
-        if (attached) return
-        pill.onStop = { onStop?.invoke() }
-        pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
+    fun isAttached(): Boolean = attached
+
+    /**
+     * Add the feedback window, then the pill.
+     * Returns false when the window token is not ready or the add is rejected.
+     * Safe to call again after a failure. A second successful call is a no-op.
+     */
+    fun attachNow(): Boolean {
+        if (attached) return true
+        if (!listenersReady) {
+            pill.onStop = { onStop?.invoke() }
+            pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
+            listenersReady = true
+        }
+        scope.attach(pill)
+        scope.attach(feedback)
+        pill.visibility = View.VISIBLE
+        pill.alpha = 1f
+        feedback.visibility = View.VISIBLE
+        feedback.alpha = 1f
         applyTheme()
-        windowManager.addView(feedback, feedbackParams)
-        windowManager.addView(pill, pillParams)
-        attached = true
-        pill.viewTreeObserver.addOnGlobalLayoutListener { centerIfNeeded() }
+        refreshDisplay()
+        val layout = OverlayPlacement.center(display, pill.width, pill.height)
+        pillParams.x = layout.x
+        pillParams.y = layout.y
+        pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+        pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        return try {
+            windowManager.addView(feedback, feedbackParams)
+            try {
+                windowManager.addView(pill, pillParams)
+            } catch (error: RuntimeException) {
+                runCatching { windowManager.removeViewImmediate(feedback) }
+                throw error
+            }
+            attached = true
+            failureCode = ""
+            displays?.registerDisplayListener(displayListener, pill.handler)
+            pill.addOnLayoutChangeListener(layoutListener)
+            pill.post { centerIfNeeded() }
+            true
+        } catch (error: RuntimeException) {
+            attached = false
+            failureCode = if (error.javaClass.simpleName.contains("BadToken")) "bad-token" else "attach-rejected"
+            SafeLog.code("overlay.attach.fail")
+            false
+        }
     }
 
-    /** Remove both windows and stop watching the theme preference. */
+    /** Remove both windows. The theme listener stays until [release]. */
     fun detach() {
+        runCatching { displays?.unregisterDisplayListener(displayListener) }
+        pill.removeOnLayoutChangeListener(layoutListener)
+        if (attached) {
+            runCatching { windowManager.removeView(pill) }
+            runCatching { windowManager.removeView(feedback) }
+            attached = false
+        }
+        scope.destroy()
+    }
+
+    /** Stop the theme listener as well. Used when the host service is going away. */
+    fun release() {
         stopThemeListen?.invoke()
         stopThemeListen = null
-        if (!attached) return
-        runCatching { windowManager.removeView(pill) }
-        runCatching { windowManager.removeView(feedback) }
-        attached = false
+        detach()
     }
 
     /** Push listening, transcript, confirm, and answer state into the pill. */
     fun render(state: VoxUiState) {
         lastState = state
         if (!attached) return
-        val dark = themeStore.current().resolveDark(isSystemDark(service.resources.configuration.uiMode))
+        val dark = themeStore.current().resolveDark(isSystemDark(context.resources.configuration.uiMode))
         if (appliedDark != dark) applyTheme()
         pill.render(state)
         if (state.flashToken != feedback.flashToken) {
@@ -98,7 +174,7 @@ class OverlayController(private val service: AccessibilityService) {
     }
 
     /** Recolor the pill for the saved theme and this configuration. Does not move it. */
-    fun applyTheme(config: Configuration = service.resources.configuration) {
+    fun applyTheme(config: Configuration = context.resources.configuration) {
         val dark = themeStore.current().resolveDark(isSystemDark(config.uiMode))
         appliedDark = dark
         pill.applyPalette(if (dark) VoxPalettes.dark else VoxPalettes.light)
@@ -122,21 +198,42 @@ class OverlayController(private val service: AccessibilityService) {
         pill.flash()
     }
 
-    /** Recenter the pill and clear ripples after a fold or rotation. */
+    /** Drop the windows and add them again on the display that is on now. */
     fun onScreenChanged() {
-        autoCenter = true
-        feedback.clear()
-        pill.requestLayout()
+        if (rebinding) return
+        rebinding = true
+        try {
+            autoCenter = true
+            feedback.clear()
+            if (!attached) return
+            pill.removeOnLayoutChangeListener(layoutListener)
+            runCatching { displays?.unregisterDisplayListener(displayListener) }
+            runCatching { windowManager.removeView(pill) }
+            runCatching { windowManager.removeView(feedback) }
+            attached = false
+            windowManager = context.getSystemService(WindowManager::class.java)
+            attachNow()
+        } finally {
+            rebinding = false
+        }
+    }
+
+    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         centerIfNeeded()
     }
 
     private fun centerIfNeeded() {
-        if (!attached || !autoCenter || pill.width == 0) return
-        autoCenter = false
-        val width = service.resources.displayMetrics.widthPixels
-        pillParams.x = ((width - pill.width) / 2).coerceAtLeast(0)
-        pillParams.y = statusBar() + dp(8)
-        runCatching { windowManager.updateViewLayout(pill, pillParams) }
+        if (!attached || !autoCenter) return
+        refreshDisplay()
+        val layout = OverlayPlacement.center(display, pill.width, pill.height)
+        if (pill.width == 0 || pill.height == 0) {
+            pillParams.width = layout.widthPx
+            pillParams.height = layout.heightPx
+        }
+        pillParams.x = layout.x
+        pillParams.y = layout.y
+        val updated = runCatching { windowManager.updateViewLayout(pill, pillParams) }.isSuccess
+        if (updated && pill.width > 0 && pill.height > 0) autoCenter = false
     }
 
     private fun drag(event: MotionEvent): Boolean {
@@ -151,12 +248,18 @@ class OverlayController(private val service: AccessibilityService) {
             MotionEvent.ACTION_MOVE -> {
                 val dx = (event.rawX - downRawX).toInt()
                 val dy = (event.rawY - downRawY).toInt()
-                val slop = ViewConfiguration.get(service).scaledTouchSlop
+                val slop = ViewConfiguration.get(context).scaledTouchSlop
                 if (abs(dx) > slop || abs(dy) > slop) autoCenter = false
-                val width = service.resources.displayMetrics.widthPixels
-                val height = service.resources.displayMetrics.heightPixels
-                pillParams.x = (dragOriginX + dx).coerceIn(0, (width - pill.width).coerceAtLeast(0))
-                pillParams.y = (dragOriginY + dy).coerceIn(0, (height - pill.height).coerceAtLeast(0))
+                refreshDisplay()
+                val layout = OverlayPlacement.drag(
+                    display,
+                    pill.width,
+                    pill.height,
+                    dragOriginX + dx,
+                    dragOriginY + dy,
+                )
+                pillParams.x = layout.x
+                pillParams.y = layout.y
                 runCatching { windowManager.updateViewLayout(pill, pillParams) }
                 return true
             }
@@ -165,28 +268,81 @@ class OverlayController(private val service: AccessibilityService) {
     }
 
     private fun overlayParams(width: Int, height: Int, touchable: Boolean): WindowManager.LayoutParams {
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-            if (touchable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val named = if (touchable) OverlayWindows.pillFlags() else OverlayWindows.feedbackFlags()
         return WindowManager.LayoutParams(
             width,
             height,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            flags,
+            windowType(),
+            flagBits(named),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            alpha = 1f
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            setFitInsetsTypes(0)
+            setFitInsetsIgnoringVisibility(true)
         }
     }
 
-    private fun statusBar(): Int {
-        val id = service.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) service.resources.getDimensionPixelSize(id) else dp(24)
+    private fun windowType(): Int = when (kind) {
+        OverlayWindowKind.ACCESSIBILITY -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        OverlayWindowKind.APPLICATION -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     }
 
-    private fun dp(value: Int): Int = (value * service.resources.displayMetrics.density).toInt()
+    private fun flagBits(flags: Set<OverlayFlag>): Int {
+        var bits = 0
+        if (OverlayFlag.NOT_FOCUSABLE in flags) bits = bits or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (OverlayFlag.LAYOUT_IN_SCREEN in flags) bits = bits or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (OverlayFlag.HARDWARE_ACCELERATED in flags) bits = bits or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        if (OverlayFlag.NOT_TOUCH_MODAL in flags) bits = bits or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        if (OverlayFlag.NOT_TOUCHABLE in flags) bits = bits or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return bits
+    }
+
+    private fun refreshDisplay() {
+        display = readDisplay(windowManager, context)
+    }
+
+    private fun fallbackDisplay(): OverlayDisplay {
+        val metrics = context.resources.displayMetrics
+        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val status = if (id > 0) context.resources.getDimensionPixelSize(id) else (24 * metrics.density).toInt()
+        return OverlayDisplay(
+            widthPx = metrics.widthPixels.coerceAtLeast(1),
+            heightPx = metrics.heightPixels.coerceAtLeast(1),
+            density = metrics.density,
+            statusBarPx = status,
+            cutoutTopPx = status,
+            cutoutLeftPx = 0,
+            cutoutRightPx = 0,
+            cutoutBottomPx = 0,
+            navigationBarPx = (24 * metrics.density).toInt(),
+        )
+    }
+}
+
+private fun readDisplay(windowManager: WindowManager, context: Context): OverlayDisplay {
+    return try {
+        val metrics = windowManager.currentWindowMetrics
+        val bounds = metrics.bounds
+        val status = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
+        val cutout = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
+        val nav = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+        OverlayDisplay(
+            widthPx = bounds.width().coerceAtLeast(1),
+            heightPx = bounds.height().coerceAtLeast(1),
+            density = context.resources.displayMetrics.density,
+            statusBarPx = status.top,
+            cutoutTopPx = cutout.top,
+            cutoutLeftPx = cutout.left,
+            cutoutRightPx = cutout.right,
+            cutoutBottomPx = cutout.bottom,
+            navigationBarPx = nav.bottom,
+        )
+    } catch (_: RuntimeException) {
+        val metrics = context.resources.displayMetrics
+        OverlayDisplay(metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1), metrics.density, 0, 0, 0, 0, 0, 0)
+    }
 }
 
 private class WaveformView(context: android.content.Context) : View(context) {
@@ -308,6 +464,8 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         addView(answer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         contentDescription = "VoxAI"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        minimumWidth = dp(280)
+        minimumHeight = dp(64)
         applyPalette(initialPalette())
     }
 

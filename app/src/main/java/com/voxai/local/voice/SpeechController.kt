@@ -75,6 +75,17 @@ class SpeechController(
         }
     }
 
+    /**
+     * Reload Fluid after a model download without ending the listen session.
+     * No-op when the session is idle or TTS is speaking.
+     */
+    fun reloadCapture() {
+        if (!gate.isLive(captureToken) || speaking) return
+        fluid.release()
+        stopRecognizer()
+        startCapture()
+    }
+
     /** Begin capture unless TTS is still speaking. */
     fun start() {
         captureToken = gate.start()

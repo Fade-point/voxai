@@ -17,34 +17,17 @@ VoxAI is a sideloaded accessibility controller. It can read a window, tap, and t
 
 **What this does not claim.** A compromised OS, a debugger attached to a `debuggable` build you made yourself, or another accessibility service with equal power is outside this model. The release signing key is not in this repository. Anyone who has that private key can sign an update Android will accept over an existing install. See [Signing](#signing).
 
-## Zero-network invariant
+## Scoped model-download network
 
-The app does not declare a usable network permission, and the release build fails if one appears.
+Speech, screenshots, and commands do not use the network. A download runs only after a tap on the recommended-model button, a search, or a search result.
 
-`app/src/main/AndroidManifest.xml` requests microphone, foreground-service, microphone-typed foreground service, notifications, system alert window, audio settings, and write-settings. It then removes network permissions from the merged manifest:
+`INTERNET` and `ACCESS_NETWORK_STATE` are the only network permissions on the allowlist. Wi-Fi control permissions are still removed with `tools:node="remove"`. `ManifestSecurity.allowedPermissions` and `verifyNoForbiddenPermissions` reject every other `uses-permission`. The same task requires `allowBackup="false"`, `usesCleartextTraffic="false"`, a non-debuggable release manifest, and `networkSecurityConfig`. `verifyNetworkBoundary` rejects `java.net`, `HttpURLConnection`, `okhttp`, `WebView`, and `ConnectivityManager` outside `app/src/main/java/com/voxai/local/net`. Native sources still cannot mention `libssl`, `libcrypto`, `libcurl`, or socket APIs.
 
-- `android.permission.INTERNET`
-- `android.permission.ACCESS_NETWORK_STATE`
-- `android.permission.ACCESS_WIFI_STATE`
-- `android.permission.CHANGE_NETWORK_STATE`
-- `android.permission.CHANGE_WIFI_STATE`
-- `android.permission.CHANGE_WIFI_MULTICAST_STATE`
+The client is `HttpURLConnection`. It does not follow redirects itself. Each hop must stay on `huggingface.co`, `hf.co`, or a real subdomain, on HTTPS port 443, with no userinfo and no IP literal, and at most five hops. The user agent is the static string `VoxAI/1.2.0`.
 
-Each uses `tools:node="remove"`. The same list is `ManifestSecurity.forbiddenPermissions` and `forbiddenPermissions` in `app/build.gradle.kts`.
+Cleartext stays off in `app/src/main/res/xml/network_security_config.xml` (`cleartextTrafficPermitted="false"`, system trust anchors only). Downloads are checked against a pinned SHA-256 or the linked etag, then renamed into `filesDir/models`. Paths that escape that directory are rejected.
 
-`verifyNoForbiddenPermissions` depends on `processReleaseMainManifest` and is a dependency of `assembleRelease`. It fails the build when:
-
-- The merged release manifest contains one of those permissions.
-- The merged manifest sets `android:usesCleartextTraffic="true"` or `android:allowBackup="true"`.
-- A `.kt` or `.java` file under `core/src/main` or `app/src/main` contains a banned token (`java.net.URL`, `java.net.Socket`, `HttpURLConnection`, `okhttp3`, `retrofit2`, `ConnectivityManager`, and the rest of `forbiddenApiTokens`).
-- A `.cpp`, `.h`, or `.hpp` file under those trees contains `curl/`, `getaddrinfo`, `http://`, `https://`, or `socket(`.
-- The `releaseRuntimeClasspath` contains a component id matching `okhttp`, `retrofit`, `ktor-client`, `cronet`, or `volley`.
-
-`VisionFoldSafetyTest.resourcePlanBackendSpeechAndIntegrity` checks `ManifestSecurity.violations` for the same permission and flag strings. Comments count. Do not mention those tokens in source comments.
-
-Cleartext is also disabled in `app/src/main/res/xml/network_security_config.xml` (`cleartextTrafficPermitted="false"`, system trust anchors only). The manifest points `android:networkSecurityConfig` at that file and sets `android:usesCleartextTraffic="false"`.
-
-There is no download path for models. `ModelRepository.import` reads a content `Uri` the system picker returns.
+`ModelRepository.importNamed` still accepts a content `Uri` from the system picker for files already on the phone.
 
 ## Packaging
 

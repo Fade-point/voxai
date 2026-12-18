@@ -10,6 +10,26 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
+Overlay visibility and a guided on-device model setup. `versionCode=4`.
+
+### Fixed
+
+- The listening pill is attached when Start Listening is tapped, not only inside `onServiceConnected`. A failed accessibility-window add is retried, then falls back to a draw-over window when that permission is granted. The home screen names the failure and links to the overlay or accessibility setting instead of staying silent.
+- The pill is placed from the current window bounds and cutout insets, and it is added again when the cover screen (1248×1972) or the inner screen (2448×1848) becomes the active display. A measured size of 0 is replaced with a minimum pill so the window cannot stay 0×0.
+- The overlay window root is a resumed lifecycle owner (lifecycle, view-model store, and saved state) so Compose content in that window can draw.
+
+### Added
+
+- First-run step and a three-path Local models screen: the pinned Galaxy Z Fold 8 bundle (Sico-GUI-4B Q4_K_M, mmproj f16, Fluid Speech Pro, about 4.21 GB), Hugging Face GGUF search, and a guided file import.
+- Downloads run only after a tap, only to huggingface.co and hf.co hosts, with manual redirect checks, SHA-256 verification, and Fluid `.onnx.data` slots beside the ONNX graphs.
+
+### Security
+
+- The release manifest allowlist adds `INTERNET` and `ACCESS_NETWORK_STATE` and still rejects every other permission. Cleartext, backup, user CAs, and debuggable release builds stay off. Network APIs are confined to `com.voxai.local.net`.
+- Obtainium still requires the `CN=VoxAI Sideload` certificate `77:CE:E5:62:2E:DF:A5:7E:9D:88:1B:2C:05:81:FF:F2:AD:56:66:32:3C:2C:B1:A1:FC:7B:54:F0:7C:EA:72:46`.
+
 ## [1.1.1] - 2026-12-18
 
 Dark-mode contrast and an on-device theme switch. `versionCode=3`.
@@ -65,7 +85,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Fade-point/voxai/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Fade-point/voxai/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Fade-point/voxai/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Fade-point/voxai/releases/tag/v1.0.0

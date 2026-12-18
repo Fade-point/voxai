@@ -161,6 +161,8 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
+    implementation("androidx.savedstate:savedstate:1.2.1")
     implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
     implementation(platform(libs.androidx.compose.bom))
@@ -171,29 +173,29 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-val forbiddenPermissions = listOf(
+val allowedPermissions = setOf(
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
-    "android.permission.ACCESS_WIFI_STATE",
-    "android.permission.CHANGE_NETWORK_STATE",
-    "android.permission.CHANGE_WIFI_STATE",
-    "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.WRITE_SETTINGS",
+    "com.voxai.local.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 )
 
-val forbiddenApiTokens = listOf(
-    "java.net.URL",
-    "java.net.URI",
-    "java.net.HttpURLConnection",
-    "java.net.Socket",
+val boundaryTokens = listOf(
+    "java.net.",
     "javax.net.",
-    "okhttp3",
-    "retrofit2",
     "HttpURLConnection",
+    "okhttp",
+    "WebView",
     "ConnectivityManager",
-    "android.net.http.",
-    "getaddrinfo",
-    "curl/",
 )
+
+val netRootName = "app/src/main/java/com/voxai/local/net"
 
 val forbiddenNativeTokens = listOf(
     "curl/",
@@ -203,10 +205,54 @@ val forbiddenNativeTokens = listOf(
     "socket(",
 )
 
+tasks.register("verifyNetworkBoundary") {
+    group = "verification"
+    description = "Fails if a network API appears outside the isolated net package."
+    doLast {
+        val problems = mutableListOf<String>()
+        val netRoot = rootProject.file(netRootName).canonicalFile
+        val sourceRoots = listOf(
+            rootProject.file("core/src/main"),
+            rootProject.file("app/src/main"),
+        )
+        sourceRoots.forEach { root ->
+            if (!root.exists()) return@forEach
+            root.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "java") }.forEach { file ->
+                val canonical = file.canonicalFile
+                val insideNet = canonical.path.startsWith(netRoot.path + File.separator)
+                val text = file.readText()
+                if (text.contains("WebView") || text.contains("okhttp")) {
+                    problems += "${file.relativeTo(rootProject.projectDir)} contains a forbidden client"
+                }
+                if (!insideNet) {
+                    boundaryTokens.forEach { token ->
+                        if (token != "WebView" && token != "okhttp" && text.contains(token)) {
+                            problems += "${file.relativeTo(rootProject.projectDir)} contains $token"
+                        }
+                    }
+                }
+            }
+            root.walkTopDown().filter { it.isFile && (it.extension in setOf("cpp", "h", "hpp") || it.name == "CMakeLists.txt") }.forEach { file ->
+                val text = file.readText()
+                forbiddenNativeTokens.forEach { token ->
+                    if (text.contains(token)) problems += "${file.relativeTo(rootProject.projectDir)} contains $token"
+                }
+                listOf("libssl", "libcrypto", "libcurl").forEach { name ->
+                    if (text.contains(name)) problems += "${file.relativeTo(rootProject.projectDir)} links $name"
+                }
+            }
+        }
+        if (problems.isNotEmpty()) {
+            throw GradleException("Network boundary violated:\n" + problems.joinToString("\n"))
+        }
+        logger.lifecycle("verifyNetworkBoundary: network APIs stay inside $netRootName")
+    }
+}
+
 tasks.register("verifyNoForbiddenPermissions") {
     group = "verification"
-    description = "Fails the build if a network permission or network API is present."
-    dependsOn("processReleaseMainManifest")
+    description = "Fails the release build unless the manifest matches the permission allowlist."
+    dependsOn("processReleaseMainManifest", "verifyNetworkBoundary")
     doLast {
         val mergedRoot = layout.buildDirectory.get().asFile.resolve("intermediates/merged_manifest/release")
         val manifests = mergedRoot.walkTopDown().filter { it.isFile && it.name == "AndroidManifest.xml" }.toList()
@@ -215,34 +261,32 @@ tasks.register("verifyNoForbiddenPermissions") {
         }
         val problems = mutableListOf<String>()
         val xml = manifests.joinToString("\n") { it.readText() }
-        for (permission in forbiddenPermissions) {
-            if (xml.contains(permission)) problems += "merged manifest contains $permission"
+        val permissionPattern = Regex("""<uses-permission(?:-sdk-\d+)?\b[^>]*\bandroid:name\s*=\s*"([^"]+)"""")
+        val declared = permissionPattern.findAll(xml).map { it.groupValues[1] }.toSet()
+        declared.filter { it !in allowedPermissions }.forEach { problems += "merged manifest permission $it is not allowlisted" }
+        if (!xml.contains("android.permission.INTERNET")) problems += "merged manifest is missing INTERNET"
+        if (Regex("""android:usesCleartextTraffic\s*=\s*"true"""").containsMatchIn(xml) ||
+            !Regex("""android:usesCleartextTraffic\s*=\s*"false"""").containsMatchIn(xml)
+        ) {
+            problems += "merged manifest must set usesCleartextTraffic=false"
         }
-        if (Regex("""android:usesCleartextTraffic\s*=\s*"true"""").containsMatchIn(xml)) {
-            problems += "merged manifest allows cleartext traffic"
+        if (Regex("""android:allowBackup\s*=\s*"true"""").containsMatchIn(xml) ||
+            !Regex("""android:allowBackup\s*=\s*"false"""").containsMatchIn(xml)
+        ) {
+            problems += "merged manifest must set allowBackup=false"
         }
-        if (Regex("""android:allowBackup\s*=\s*"true"""").containsMatchIn(xml)) {
-            problems += "merged manifest allows backup"
+        if (Regex("""android:debuggable\s*=\s*"true"""").containsMatchIn(xml)) {
+            problems += "merged manifest is debuggable"
         }
-        val sourceRoots = listOf(
-            rootProject.file("core/src/main"),
-            rootProject.file("app/src/main"),
-        )
-        sourceRoots.forEach { root ->
-            if (!root.exists()) return@forEach
-            root.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "java") }.forEach { file ->
-                val text = file.readText()
-                forbiddenApiTokens.forEach { token ->
-                    if (text.contains(token)) problems += "${file.relativeTo(rootProject.projectDir)} contains $token"
-                }
-            }
-            root.walkTopDown().filter { it.isFile && it.extension in setOf("cpp", "h", "hpp") }.forEach { file ->
-                val text = file.readText()
-                forbiddenNativeTokens.forEach { token ->
-                    if (text.contains(token)) problems += "${file.relativeTo(rootProject.projectDir)} contains $token"
-                }
-            }
+        if (!Regex("""android:networkSecurityConfig\s*=""").containsMatchIn(xml)) {
+            problems += "merged manifest is missing networkSecurityConfig"
         }
+        val security = rootProject.file("app/src/main/res/xml/network_security_config.xml").readText()
+        if (!security.contains("""cleartextTrafficPermitted="false"""")) {
+            problems += "network security config must forbid cleartext"
+        }
+        if (!security.contains("""src="system"""")) problems += "network security config must trust system CAs"
+        if (security.contains("""src="user"""")) problems += "network security config must not trust user CAs"
         val bannedArtifacts = listOf("okhttp", "retrofit", "ktor-client", "cronet", "volley")
         val classpath = configurations.getByName("releaseRuntimeClasspath")
         classpath.incoming.resolutionResult.allComponents.forEach { component ->
@@ -254,7 +298,7 @@ tasks.register("verifyNoForbiddenPermissions") {
         if (problems.isNotEmpty()) {
             throw GradleException("Forbidden network surface:\n" + problems.joinToString("\n"))
         }
-        logger.lifecycle("verifyNoForbiddenPermissions: release manifest has no network permission")
+        logger.lifecycle("verifyNoForbiddenPermissions: allowlist, cleartext, backup, and network security config passed")
     }
 }
 

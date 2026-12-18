@@ -275,7 +275,7 @@ The Android recognizer requests `EXTRA_PREFER_OFFLINE`, partial results, and one
 
 ## Overlay
 
-`OverlayController` adds two `TYPE_ACCESSIBILITY_OVERLAY` windows.
+`OverlayController` adds two windows. While the accessibility service is connected it uses `TYPE_ACCESSIBILITY_OVERLAY` and retries the add if the window token is not ready. If that fails, or the service is off and draw-over is allowed, it uses `TYPE_APPLICATION_OVERLAY` on the display that is on. Otherwise the home screen explains the missing permission. The window root is a resumed lifecycle owner. Placement comes from `OverlayPlacement` and is recomputed for the cover (1248×1972) and inner (2448×1848) bounds.
 
 The pill (`PillView`) is touchable, not focusable, and wrap-content. It starts centered under the status bar (`centerIfNeeded`). Dragging the transcript area past touch slop turns off auto-center and updates `WindowManager.LayoutParams` x/y. `WaveformView` draws five bars from the active palette while listening. The confirm state shows `ConfirmationCopy.banner` and a progress bar. Stop calls `onStop`, which is `VoxRuntime.stopListening`. That ends the foreground session, cancels the recognizer, and leaves the pill idle. A user stop does not paint the screen red and does not schedule another capture. `VoxSessionService` returns `START_NOT_STICKY`, so the system does not recreate it with a null intent.
 
@@ -315,4 +315,4 @@ The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass throu
 
 **Change the version.** Edit `version.properties` only. `app/build.gradle.kts` reads it and rejects a `VERSION_NAME` that disagrees with `MAJOR.MINOR.PATCH`. See `CONTRIBUTING.md` for the `versionCode` rule.
 
-Do not add a network client or a network permission, and do not open a connection from `app/src/main` or `core/src/main`. `DefaultModelCatalog` may store Hugging Face resolve strings for a downloader. It must not fetch them. Do not put a URL literal in native sources. `verifyNoForbiddenPermissions` scans those trees and the merged release manifest, and `assembleRelease` depends on that task.
+Network calls belong in `com.voxai.local.net`. `DefaultModelCatalog` stores the resolve strings and does not fetch them. Do not put a URL literal in native sources. `verifyNoForbiddenPermissions` checks the merged release manifest allowlist, and `verifyNetworkBoundary` rejects network APIs outside that package. `assembleRelease` depends on both.

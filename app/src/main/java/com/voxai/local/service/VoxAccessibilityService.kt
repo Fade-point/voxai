@@ -9,14 +9,18 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.voxai.local.VoxApp
 import com.voxai.local.core.command.ScrollDirection
+import com.voxai.local.core.overlay.OverlayWindowKind
 import com.voxai.local.core.tree.RectI
 import com.voxai.local.core.tree.UiNode
 import com.voxai.local.overlay.OverlayController
+import com.voxai.local.overlay.OverlayHost
 import com.voxai.local.runtime.A11yBridge
 import com.voxai.local.runtime.CaptureResult
 import com.voxai.local.util.SafeLog
@@ -39,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * not copied. Screenshots that fail with the secure-window error are a hard block.
  * A night-mode change recolors the pill. The pill recenters only when the screen size changes.
  */
-class VoxAccessibilityService : AccessibilityService(), A11yBridge {
+class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost {
     private val runtime by lazy { (application as VoxApp).runtime }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val probeExecutor = Executors.newSingleThreadExecutor()
@@ -48,19 +52,22 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
     private var tornDown = false
     private var lastWidthDp = -1
     private var lastHeightDp = -1
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayAttempts = 0
+    private var retryPosted = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         tornDown = false
-        val overlay = OverlayController(this)
+        val overlay = OverlayController(this, OverlayWindowKind.ACCESSIBILITY)
         overlay.onStop = { runtime.stopListening() }
-        runCatching { overlay.attach() }
-            .onFailure { SafeLog.code("overlay.attach.fail") }
         overlays = overlay
         lastWidthDp = resources.configuration.screenWidthDp
         lastHeightDp = resources.configuration.screenHeightDp
         runtime.bridge = this
+        runtime.overlayHost = this
         runtime.onAccessibilityChanged(true)
+        mainHandler.post { ensureOverlay() }
         scope.launch {
             runtime.state.collect { snapshot -> overlays?.render(snapshot) }
         }
@@ -215,6 +222,32 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
         }
     }
 
+    override fun ensureOverlay() {
+        val overlay = overlays ?: return
+        if (overlay.attachNow()) {
+            overlayAttempts = 0
+            retryPosted = false
+            runtime.onOverlayShown(accessibility = true, detail = "accessibility-overlay")
+            overlay.render(runtime.state.value)
+            return
+        }
+        if (overlayAttempts >= 4) {
+            runtime.onAccessibilityOverlayFailed(overlay.failureCode.ifBlank { "attach-rejected" })
+            return
+        }
+        if (retryPosted) return
+        retryPosted = true
+        overlayAttempts += 1
+        mainHandler.postDelayed({
+            retryPosted = false
+            if (!tornDown) ensureOverlay()
+        }, 200L * overlayAttempts)
+    }
+
+    override fun refreshOverlay() {
+        overlays?.onScreenChanged()
+    }
+
     override fun screenSize(): Pair<Int, Int> {
         val metrics = resources.displayMetrics
         return metrics.widthPixels to metrics.heightPixels
@@ -227,8 +260,10 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge {
             runtime.bridge = null
             runtime.onAccessibilityChanged(false)
         }
+        if (runtime.overlayHost === this) runtime.overlayHost = null
         runCatching { unregisterComponentCallbacks(callbacks) }
-        overlays?.detach()
+        mainHandler.removeCallbacksAndMessages(null)
+        overlays?.release()
         overlays = null
         scope.cancel()
         probeExecutor.shutdownNow()

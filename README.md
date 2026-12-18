@@ -1,10 +1,10 @@
 # VoxAI
 
-VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. The app does not declare a network permission and does not upload audio, pixels, or prompts.
+VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. Model files download only when you tap install, and only from Hugging Face.
 
-Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.1.1 · `versionCode` 3
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.2.0 · `versionCode` 4
 
-The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.1.1` (`versionCode` 3). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.2.0` (`versionCode` 4). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## What it does
 
@@ -74,7 +74,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ```
 
 - `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`, `ThemeContrastTest`, `ListenSessionTest`).
-- `verifyNoForbiddenPermissions` fails the build if the merged release manifest or the app sources gain a network permission or a banned client. `assembleRelease` depends on it.
+- `verifyNoForbiddenPermissions` fails the build if the merged release manifest leaves the permission allowlist, turns on cleartext or backup, or if a network API appears outside `com.voxai.local.net`. `assembleRelease` depends on it.
 - `assembleRelease` also runs `buildLlamaAndroid` (`scripts/build-llama-android.sh`) before CMake links `libvoxruntime.so`.
 
 Native flags for this phone: `arm64-v8a`, `armv9.2-a+dotprod+i8mm`, `GGML_OPENCL=ON` with Adreno kernels, `GGML_HEXAGON=OFF`. OpenCL is linked statically through the Khronos ICD loader and pointed at `/vendor/lib64/libOpenCL.so` when that file is on the phone. If OpenCL does not come up, generation stays on the CPU. The home screen reports the backend the phone actually registered: `OpenCL, CPU fallback`, `CPU`, or `Hexagon NPU` only if a Hexagon backend was compiled and a device registered. This release compiles Hexagon out.
