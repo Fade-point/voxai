@@ -5,12 +5,11 @@ import com.voxai.local.core.catalog.GgufSelection
 import com.voxai.local.core.catalog.HfBlob
 import com.voxai.local.core.catalog.HfIndexParser
 import com.voxai.local.core.catalog.HfModelCard
-import com.voxai.local.core.catalog.PinnedFile
 import com.voxai.local.core.catalog.TEXT_ONLY_WARNING
-import com.voxai.local.core.catalog.ZFold8Catalog
-import com.voxai.local.core.catalog.hfResolvePath
 import com.voxai.local.core.catalog.hfSearchQuery
 import com.voxai.local.core.catalog.hfTreePath
+import com.voxai.local.core.model.CatalogArtifact
+import com.voxai.local.core.model.DefaultModelCatalog
 import com.voxai.local.core.model.DownloadVerifier
 import com.voxai.local.core.model.HashDecision
 import com.voxai.local.core.model.ModelKind
@@ -56,9 +55,9 @@ class ModelDownloadRepository(
         cancel.set(false)
         val offline = offlineMessage()
         if (offline != null) return offline
-        val files = ZFold8Catalog.bundle.files
+        val files = DefaultModelCatalog.artifacts
         val needed = files.sumOf { file ->
-            if (models.matchesStored(file.kind, file.sha256, file.sizeBytes)) 0L else file.sizeBytes
+            if (models.matchesStored(file.kind, file.sha256, file.bytes)) 0L else file.bytes
         }
         if (!StoragePlan.fits(models.availableBytes(), needed)) {
             return "Not enough free space. The bundle needs about 4.21 GB plus a little extra."
@@ -68,8 +67,8 @@ class ModelDownloadRepository(
                 models.sweepPartials()
                 return "Download cancelled."
             }
-            if (models.matchesStored(file.kind, file.sha256, file.sizeBytes)) {
-                onProgress(TransferTick(file.remoteName, index, files.size, file.sizeBytes, file.sizeBytes))
+            if (models.matchesStored(file.kind, file.sha256, file.bytes)) {
+                onProgress(TransferTick(file.fileName, index, files.size, file.bytes, file.bytes))
                 return@forEachIndexed
             }
             val failure = fetchPinned(file, index, files.size, onProgress)
@@ -106,14 +105,12 @@ class ModelDownloadRepository(
         return if (pair.projector == null) InstallOutcome.Stored(TEXT_ONLY_WARNING) else InstallOutcome.Stored("")
     }
 
-    private fun fetchPinned(file: PinnedFile, index: Int, count: Int, onProgress: (TransferTick) -> Unit): String? {
-        val path = hfResolvePath(file.repoId, file.revision, file.remoteName)
-            ?: return "That file name is not allowed."
+    private fun fetchPinned(file: CatalogArtifact, index: Int, count: Int, onProgress: (TransferTick) -> Unit): String? {
         return fetch(
-            url = endpoint(path),
+            url = file.resolveUrl,
             kind = file.kind,
-            label = file.remoteName,
-            expectedBytes = file.sizeBytes,
+            label = file.fileName,
+            expectedBytes = file.bytes,
             pinned = file.sha256,
             index = index,
             count = count,
@@ -133,8 +130,7 @@ class ModelDownloadRepository(
         val name = blob.path.substringAfterLast('/')
         val oid = DownloadVerifier.normalizeEtag(blob.lfsOid)
         if (oid.isEmpty()) return "That file has no content hash yet."
-        val path = hfResolvePath(repoId, revision, name) ?: return "That file name is not allowed."
-        return fetch(endpoint(path), kind, name, blob.size, oid, index, count, onProgress)
+        return fetch(DefaultModelCatalog.resolveUrl(repoId, revision, name), kind, name, blob.size, oid, index, count, onProgress)
     }
 
     private fun fetch(
@@ -147,10 +143,14 @@ class ModelDownloadRepository(
         count: Int,
         onProgress: (TransferTick) -> Unit,
     ): String? {
-        val partial = models.partialFor(kind)
+        val partial = models.partialFile(kind)
         return try {
             val downloaded = http.download(url, partial, { cancel.get() }) { read ->
                 onProgress(TransferTick(label, index, count, read, expectedBytes))
+            }
+            if (expectedBytes > 0L && downloaded.bytes != expectedBytes) {
+                partial.delete()
+                return "The file size does not match."
             }
             val etag = DownloadVerifier.normalizeEtag(downloaded.linkedEtag)
             if (etag.isNotEmpty() && !etag.equals(pinned, ignoreCase = true)) {
@@ -161,7 +161,7 @@ class ModelDownloadRepository(
                 partial.delete()
                 return "SHA-256 does not match the file."
             }
-            when (val stored = models.commitVerified(kind, partial, downloaded.sha256, expectedBytes)) {
+            when (val stored = models.commit(kind, partial, pinned)) {
                 is ImportResult.Failed -> stored.message
                 is ImportResult.Stored -> {
                     onProgress(TransferTick(label, index, count, stored.bytes, expectedBytes.coerceAtLeast(stored.bytes)))
@@ -183,7 +183,7 @@ class ModelDownloadRepository(
         return if (network.online()) null else "Connect to a network to download models."
     }
 
-    private fun endpoint(pathAndQuery: String): String = "https://huggingface.co$pathAndQuery"
+    private fun endpoint(pathAndQuery: String): String = DefaultModelCatalog.HUGGING_FACE_HOST + pathAndQuery
 }
 
 /** Result of an alternative-model download. [warning] is empty when a projector was stored too. */

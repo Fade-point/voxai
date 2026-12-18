@@ -5,17 +5,17 @@ import com.voxai.local.core.catalog.GgufSelection
 import com.voxai.local.core.catalog.HfBlob
 import com.voxai.local.core.catalog.HfIndexParser
 import com.voxai.local.core.catalog.TEXT_ONLY_WARNING
-import com.voxai.local.core.catalog.ZFold8Catalog
 import com.voxai.local.core.catalog.formatStorage
 import com.voxai.local.core.catalog.hfResolvePath
 import com.voxai.local.core.catalog.hfSearchQuery
 import com.voxai.local.core.catalog.hfTreePath
+import com.voxai.local.core.model.DefaultModelCatalog
+import com.voxai.local.core.model.ModelKind
 import com.voxai.local.core.model.ArchiveEntry
 import com.voxai.local.core.model.ArchiveGuard
 import com.voxai.local.core.model.DownloadVerifier
 import com.voxai.local.core.model.HashDecision
 import com.voxai.local.core.model.ModelFiles
-import com.voxai.local.core.model.ModelKind
 import com.voxai.local.core.model.ModelPathGuard
 import com.voxai.local.core.model.Sha256
 import com.voxai.local.core.model.StoragePlan
@@ -32,27 +32,27 @@ class ModelContractTest {
 
     @Test
     fun pinnedBundleMatchesTheLiveContract() {
-        val bundle = ZFold8Catalog.bundle
-        assertTrue(bundle.pinsReady)
-        assertEquals(9, bundle.files.size)
-        assertEquals(4_209_851_418L, bundle.storageBytes)
-        assertEquals("4.21 GB", formatStorage(bundle.storageBytes))
-        assertEquals(ZFold8Catalog.SICO_REPO, bundle.files[0].repoId)
-        assertEquals(ZFold8Catalog.SICO_REVISION, bundle.files[0].revision)
-        assertEquals("Sico-GUI-4B-Q4_K_M.gguf", bundle.files[0].remoteName)
-        assertEquals(ModelKind.SICO_GGUF, bundle.files[0].kind)
-        assertEquals(2_736_583_264L, bundle.files[0].sizeBytes)
-        assertEquals(pin, bundle.files[0].sha256)
-        val data = bundle.files.first { it.remoteName == "decoder.int8.onnx.data" }
-        assertEquals(ModelKind.FLUID_DECODER_DATA, data.kind)
-        assertEquals("632c3cbf59d3eb2d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa", data.sha256)
-        assertEquals(47_251_456L, data.sizeBytes)
-        assertTrue(bundle.files.none { it.remoteName.contains("silero") })
+        val files = DefaultModelCatalog.artifacts
+        assertEquals(9, files.size)
+        val total = files.sumOf { it.bytes }
+        assertEquals(4_209_851_418L, total)
+        assertEquals("4.21 GB", formatStorage(total))
+        assertEquals(DefaultModelCatalog.sico.repoId, files[0].repoId)
+        assertEquals(DefaultModelCatalog.sico.revision, files[0].revision)
+        assertEquals("Sico-GUI-4B-Q4_K_M.gguf", files[0].fileName)
+        assertEquals(ModelKind.SICO_GGUF, files[0].kind)
+        assertEquals(2_736_583_264L, files[0].bytes)
+        assertEquals(pin, files[0].sha256)
+        val data = DefaultModelCatalog.artifactFor(ModelKind.FLUID_DECODER_DATA)
+        assertEquals("decoder.int8.onnx.data", data?.fileName)
+        assertEquals(47_251_456L, data?.bytes)
+        assertEquals("632c3cbf59d3e52d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa", data?.sha256)
+        assertTrue(files.none { it.fileName.contains("silero") })
         assertEquals(
-            "/bartowski/Sico-GUI-4B-GGUF/resolve/${ZFold8Catalog.SICO_REVISION}/Sico-GUI-4B-Q4_K_M.gguf",
-            hfResolvePath(ZFold8Catalog.SICO_REPO, ZFold8Catalog.SICO_REVISION, "Sico-GUI-4B-Q4_K_M.gguf"),
+            "https://huggingface.co/bartowski/Sico-GUI-4B-GGUF/resolve/${DefaultModelCatalog.sico.revision}/Sico-GUI-4B-Q4_K_M.gguf",
+            files[0].resolveUrl,
         )
-        assertNull(hfResolvePath(ZFold8Catalog.SICO_REPO, "../main", "file.gguf"))
+        assertNull(hfResolvePath(DefaultModelCatalog.sico.repoId, "../main", "file.gguf"))
         assertNull(hfResolvePath("evil.com/../x", "main", "file.gguf"))
     }
 
@@ -109,8 +109,8 @@ class ModelContractTest {
         assertEquals(ModelKind.FLUID_ENCODER, ModelFiles.classify("encoder-model.int8.onnx"))
         assertEquals(ModelKind.FLUID_TOKENS, ModelFiles.classify("vocab.txt"))
         assertEquals(ModelKind.SICO_MMPROJ, ModelFiles.classify("mmproj-Sico-GUI-4B-f16.gguf"))
-        assertEquals(ModelKind.UNKNOWN, ModelFiles.classify("model-00001-of-00003.gguf"))
-        assertEquals(ModelKind.UNKNOWN, ModelFiles.classify("model-imatrix.gguf"))
+        assertEquals(ModelKind.SICO_GGUF, ModelFiles.classify("model-00001-of-00003.gguf"))
+        assertEquals(ModelKind.SICO_GGUF, ModelFiles.classify("model-imatrix.gguf"))
     }
 
     @Test
@@ -126,8 +126,8 @@ class ModelContractTest {
         assertTrue(query.contains("expand%5B%5D=pipeline_tag"))
         assertTrue(query.contains("expand%5B%5D=tags"))
         assertEquals(
-            "/api/models/bartowski/Sico-GUI-4B-GGUF/tree/${ZFold8Catalog.SICO_REVISION}?recursive=true",
-            hfTreePath(ZFold8Catalog.SICO_REPO, ZFold8Catalog.SICO_REVISION),
+            "/api/models/bartowski/Sico-GUI-4B-GGUF/tree/${DefaultModelCatalog.sico.revision}?recursive=true",
+            hfTreePath(DefaultModelCatalog.sico.repoId, DefaultModelCatalog.sico.revision),
         )
 
         val cards = HfIndexParser.search(

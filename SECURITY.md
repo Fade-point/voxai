@@ -85,7 +85,7 @@ The refusal line is `SafetyGuard.REFUSAL`: "I won't do that. Payments, passwords
 
 ## Model files
 
-Imports land in `context.filesDir/models/`, which is app-private. The copy uses a `.partial` file and is deleted if the GGUF header is invalid, the file is tiny, the optional expected SHA-256 does not match, or an exception is thrown. `verifyOrDelete` drops a file whose sidecar hash does not match a fresh SHA-256. `GgufHeader` accepts magic `GGUF` and versions 1 through 6 only. The native loader repeats that header check before `llama_model_load_from_file`.
+Imports land in `context.filesDir/models/`, which is app-private. The copy uses a `.partial` file and is deleted if the GGUF header is invalid, the file is tiny, the optional expected SHA-256 does not match, or an exception is thrown. `ModelRepository.commit` installs a staged file or stream the caller already has. It requires a SHA-256, then renames the partial onto the slot. It does not open a connection. Fluid Speech Pro weight files are stored under the exact `.onnx.data` names the graphs reference, each with a `.sha256` sidecar. `verifyOrDelete` drops a file whose sidecar is missing or does not match a fresh SHA-256. `GgufHeader` accepts magic `GGUF` and versions 1 through 6 only. The native loader repeats that header check before `llama_model_load_from_file`.
 
 ## Signing
 
