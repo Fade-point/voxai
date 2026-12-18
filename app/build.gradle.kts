@@ -15,10 +15,18 @@ android {
         applicationId = "com.voxai.local"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DVOX_LLAMA_ROOT=${rootProject.projectDir.absolutePath}/native/llama-android",
+                )
+            }
         }
     }
 
@@ -71,6 +79,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            excludes += setOf(
+                "lib/armeabi-v7a/**",
+                "lib/x86/**",
+                "lib/x86_64/**",
+                "**/libsherpa-onnx-c-api.so",
+                "**/libsherpa-onnx-cxx-api.so",
+            )
         }
         resources {
             excludes += setOf(
@@ -92,6 +107,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(files("libs/sherpa-onnx-arm64.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -195,4 +211,21 @@ tasks.register("verifyNoForbiddenPermissions") {
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     dependsOn("verifyNoForbiddenPermissions")
+}
+
+tasks.register<Exec>("buildLlamaAndroid") {
+    group = "build"
+    description = "Cross-compile llama.cpp and mtmd for arm64-v8a."
+    workingDir = rootProject.projectDir
+    commandLine("bash", "scripts/build-llama-android.sh")
+    environment(
+        "ANDROID_HOME",
+        System.getenv("ANDROID_HOME") ?: "${System.getProperty("user.home")}/android-sdk",
+    )
+}
+
+tasks.configureEach {
+    if (name.contains("CMake") || name.contains("externalNativeBuild")) {
+        dependsOn("buildLlamaAndroid")
+    }
 }

@@ -51,8 +51,11 @@ import com.voxai.local.service.VoxSessionService
 import com.voxai.local.ui.VoxUiState
 import com.voxai.local.util.SafeLog
 import com.voxai.local.vision.NativeLlamaRuntime
+import com.voxai.local.vision.ScreenshotRgb
+import com.voxai.local.voice.FluidFiles
 import com.voxai.local.voice.FluidSpeechPipeline
 import com.voxai.local.voice.SpeechController
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,6 +90,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     private var ignoreTouchUntil = 0L
     private var plan = ResourcePlan(RamTier.GB_12, 4, 3072, 3584, 2, true)
     private var modelsChecked = false
+    private val sessionEpoch = AtomicInteger(0)
 
     init {
         scope.launch(Dispatchers.Default) {
@@ -133,6 +137,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     }
 
     fun onSessionReady(host: SessionHost, controller: SpeechController) {
+        nativeRuntime.clearStop()
         session = host
         speech = controller
         controller.start()
@@ -149,6 +154,8 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     }
 
     fun stopListening() {
+        sessionEpoch.incrementAndGet()
+        nativeRuntime.requestStop()
         cancelConfirmation(flash = false)
         executing = false
         vision.reset()
@@ -246,7 +253,19 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    override fun fluidFiles(): FluidFiles? {
+        if (!fluid.nativeLoaded) return null
+        val snap = models.snapshot()
+        if (!snap.fluid.complete) return null
+        return models.fluidPaths()
+    }
+
+    override fun onEngineNotice(text: String) {
+        state.update { it.copy(status = text) }
+    }
+
     fun submitUtterance(text: String) {
+        nativeRuntime.clearStop()
         val heard = SystemClock.elapsedRealtime()
         val armed = confirmState.phase == ConfirmState.Phase.ARMED
         when (val planResult = planner.plan(PlannerInput(text, armed))) {
@@ -446,6 +465,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 modelsChecked = true
             }
         }
+        val epoch = sessionEpoch.get()
         val snap = models.snapshot()
         val nativeStatus = nativeRuntime.prepare(plan)
         if (!snap.sico.ready || !nativeStatus.llamaLinked) {
@@ -457,12 +477,16 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             deliver(text, text, routeMs, started, answered = true)
             return
         }
+        val paths = models.sicoPaths()
+        nativeRuntime.setModels(paths.first, paths.second)
         if (guardScreen(routeMs, started)) return
         val current = needBridge(routeMs, started) ?: return
         vision.reset()
         var steps = 0
         while (steps < 8) {
+            if (epoch != sessionEpoch.get()) return
             val captured = withContext(Dispatchers.Default) { current.capture() }
+            if (epoch != sessionEpoch.get()) return
             when (captured) {
                 CaptureResult.Secure -> {
                     refuse(routeMs, started)
@@ -477,7 +501,29 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                     val imageHash = Sha256.hex(captured.png)
                     val tree = current.tree()
                     val prompt = SicoPrompt.userTurn(utterance, SicoPrompt.summarizeTree(tree))
-                    val output = nativeRuntime.generateOrNull(prompt)
+                    val rgb = withContext(Dispatchers.Default) { ScreenshotRgb.decode(captured.png) }
+                    if (rgb == null) {
+                        val text = "I couldn't read that screenshot."
+                        deliver(text, text, routeMs, started, answered = true)
+                        return
+                    }
+                    val output = withContext(Dispatchers.Default) {
+                        nativeRuntime.generateOrNull(
+                            SicoPrompt.SYSTEM,
+                            prompt,
+                            SicoPrompt.SYSTEM_HASH,
+                            imageHash,
+                            rgb.bytes,
+                            rgb.width,
+                            rgb.height,
+                        )
+                    }
+                    if (epoch != sessionEpoch.get() || output == "vox-error:stopped") return
+                    val failure = visionFailure(output)
+                    if (failure != null) {
+                        deliver(failure, failure, routeMs, started, answered = true)
+                        return
+                    }
                     val outcome = vision.evaluate(
                         VisionRequest(
                             systemHash = SicoPrompt.SYSTEM_HASH,
@@ -501,7 +547,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     private fun handleVision(outcome: VisionOutcome, current: A11yBridge, routeMs: Long, started: Long): Boolean {
         when (outcome) {
             is VisionOutcome.ModelRequired -> {
-                val text = "The llama.cpp runtime isn't linked in this build."
+                val text = "The visual model did not return a tool call."
                 deliver(text, text, routeMs, started, answered = true)
                 return false
             }
@@ -706,17 +752,32 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         state.update { it.copy(flashToken = it.flashToken + 1) }
     }
 
+    private fun visionFailure(output: String?): String? {
+        if (output == null) return "The vision runtime did not return text."
+        if (!output.startsWith("vox-error:")) return null
+        return when {
+            output.contains("no-model") -> "The visual model isn't installed. Commands and labeled buttons still work."
+            output.contains("load") -> "The visual model is stored, but it could not be loaded on this phone."
+            output.contains("context") -> "That screenshot did not fit in the on-device context."
+            output.contains("image") -> "I couldn't read that screenshot."
+            output.contains("stopped") -> null
+            else -> "The visual model could not run that step."
+        }
+    }
+
     private fun publishHardware(nativeStatus: com.voxai.local.vision.NativeStatus, snap: ModelSnapshot) {
         val backend = selectInferenceBackend(nativeRuntime.capabilities(nativeStatus))
+        if (nativeStatus.llamaLinked && snap.sico.ready) {
+            val paths = models.sicoPaths()
+            nativeRuntime.setModels(paths.first, paths.second)
+        } else if (nativeStatus.llamaLinked) {
+            nativeRuntime.clearModels()
+        }
         val inference = when (backend) {
             InferenceBackend.HEXAGON_NPU -> "Hexagon NPU"
-            InferenceBackend.OPENCL -> "OpenCL"
+            InferenceBackend.OPENCL -> "OpenCL, CPU fallback"
             InferenceBackend.CPU -> "CPU"
-            InferenceBackend.NOT_LINKED -> buildString {
-                append("llama.cpp not linked")
-                if (nativeStatus.hexagon) append(" · Hexagon present")
-                else if (nativeStatus.openCl) append(" · OpenCL present")
-            }
+            InferenceBackend.NOT_LINKED -> "llama.cpp not linked"
         }
         val ram = when (plan.tier) {
             RamTier.GB_16 -> "16 GB plan · ${plan.threads} threads · context ${plan.contextTokens}"

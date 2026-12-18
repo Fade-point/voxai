@@ -12,3 +12,5 @@ captures/
 *.idsig
 .DS_Store
 output/
+third_party/
+native/

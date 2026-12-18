@@ -1,20 +1,21 @@
 package com.voxai.local.voice
 
-import com.voxai.local.core.voice.EnergyVad
 import com.voxai.local.core.voice.SttBackend
 import com.voxai.local.core.voice.selectStt
 
 class FluidSpeechPipeline {
-    private val vad = EnergyVad()
-
-    val nativeLoaded: Boolean = false
+    val nativeLoaded: Boolean by lazy { sherpaAvailable() }
 
     fun select(filesReady: Boolean, androidRecognizerAvailable: Boolean): SttBackend {
         return selectStt(filesReady, nativeLoaded, androidRecognizerAvailable)
     }
 
-    fun accept(pcm: ShortArray): EnergyVad.Event {
-        if (!nativeLoaded) return EnergyVad.Event.QUIET
-        return vad.accept(pcm)
+    private fun sherpaAvailable(): Boolean {
+        return try {
+            Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

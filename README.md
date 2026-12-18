@@ -11,9 +11,9 @@ Voice and typed commands use three layers:
 
 1. **Fast path.** Common commands go straight to Android intents and accessibility global actions: open an app, back, home, recents, notifications, quick settings, scroll, next/previous, Google Maps search, Display / Connections / Settings, Clock / World Clock, volume, and brightness.
 2. **Accessibility tree.** Labeled controls are matched on the live `AccessibilityNodeInfo` tree and acted on with `ACTION_CLICK`, `ACTION_SET_TEXT`, or a gesture. The vision model is not started for these.
-3. **Vision.** The service can capture the screen with `AccessibilityService.takeScreenshot()`. A JNI library (`libvoxruntime.so`) checks GGUF headers, probes for Hexagon and OpenCL vendor libraries, and keeps a 2-slot prefix cache. **This build does not link llama.cpp.** `nativeStatus` returns not linked, and generation returns no text. If you import Sico-GUI weights, the app verifies them and then tells you the runtime is not linked. It will not invent a tap.
+3. **Vision.** The service captures the screen with `AccessibilityService.takeScreenshot()` and passes the pixels to llama.cpp's multimodal `mtmd` library inside `libvoxruntime.so`. Imported Sico-GUI-4B GGUF weights and an f16 mmproj are loaded on device. The runtime keeps two KV sequences: the system prompt and the screenshot stay cached, and the next command for the same screen only re-evaluates the new user turn. Generation is greedy and stops at `</tool_call>` or an end-of-generation token. A reply that is not one valid tool call is rejected.
 
-Speech uses Android `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE`, plus `TextToSpeech`, as soon as the microphone permission is granted. The Fluid Speech Pro / sherpa-onnx path is selected only when the ONNX files are imported **and** a native Fluid runtime is linked. **That native runtime is not linked in this build**, so recognition stays on Android's recognizer.
+Speech uses Android `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE`, plus `TextToSpeech`, until Fluid Speech Pro is imported. After `encoder.onnx`, `decoder.onnx`, `joiner.onnx`, and `tokens.txt` are stored, sherpa-onnx 2.0.4 runs the NeMo Parakeet TDT transducer offline. A bundled Silero VAD segments the microphone. If those ONNX files are missing, or the recognizer fails to start, Android's offline recognizer is used instead. The two recognizers are not opened at the same time.
 
 Memory planning reads `ActivityManager.MemoryInfo`. At 14 GiB or more the plan is 6 threads, context 4096, and a 5120 MB cap. Below that it is 4 threads, context 3072, and a 3584 MB cap. Both plans keep 2 cache slots.
 
@@ -45,7 +45,7 @@ The Quick Settings tile starts or stops listening.
 
 ## Build
 
-JDK 17 bytecode, built with JDK 21. Android SDK 35, build-tools 35.0.0, NDK 27.2.12479018, CMake 3.22.1.
+JDK 17 bytecode, built with JDK 21. Android SDK 35, build-tools 35.0.0, NDK 27.2.12479018. `scripts/build-llama-android.sh` cross-compiles llama.cpp `5dc06f60` (including `mtmd`) with system CMake and Ninja. Gradle runs that script before the native build.
 
 ```sh
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
@@ -53,6 +53,8 @@ export ANDROID_HOME=$HOME/android-sdk
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew test verifyNoForbiddenPermissions assembleRelease
 ```
+
+Native flags for this phone: `arm64-v8a`, `armv9.2-a+dotprod+i8mm`, `GGML_OPENCL=ON` with Adreno kernels, `GGML_HEXAGON=OFF`. The Hexagon SDK is not in this build environment, and the stub Hexagon backend is not used. OpenCL is linked statically through the Khronos ICD loader and pointed at `/vendor/lib64/libOpenCL.so` when that file is on the phone. `libadreno-opencl-kernels.so` is packaged beside it. If OpenCL does not come up, generation stays on the CPU. The home screen reports the backend the phone actually registered: `OpenCL, CPU fallback`, `CPU`, or `Hexagon NPU` only if a Hexagon backend was compiled and a device registered.
 
 The release APK is signed with `keystore/voxai-sideload.jks`.
 
@@ -62,13 +64,21 @@ The release APK is signed with `keystore/voxai-sideload.jks`.
 
 This key is only for sideloading. Replace it before you share a build. `scripts/resign-apk.sh` signs an APK with your own keystore. You can also point `signingConfigs.sideload` in `app/build.gradle.kts` at your key and run `assembleRelease` again.
 
-Verified on the release APK from this build:
+Verified on the release APK from this build (`versionName` 1.1.0, 47,720,691 bytes, SHA-256 `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79`):
 
 - `aapt dump permissions` lists no `INTERNET` or `ACCESS_NETWORK_STATE`
 - `aapt dump badging` reports `native-code: 'arm64-v8a'`
 - `apksigner verify` reports a valid APK Signature Scheme v2 signature
-- `lib/arm64-v8a/libvoxruntime.so` is packaged
 - `allowBackup=false` and `usesCleartextTraffic=false`
+- `lib/arm64-v8a` contains only:
+  - `libvoxruntime.so` (14,550,744 bytes) — llama.cpp, mtmd, OpenCL, CPU
+  - `libadreno-opencl-kernels.so` (1,188,448 bytes)
+  - `libonnxruntime.so` (22,249,552 bytes)
+  - `libsherpa-onnx-jni.so` (6,957,408 bytes)
+  - `libandroidx.graphics.path.so` (10,096 bytes)
+- `libvoxruntime.so` defines `llama_model_load_from_file`, `mtmd_init_from_file`, `mtmd_tokenize`, `mtmd_helper_eval_chunks`, `ggml_backend_opencl_reg`, and `ggml_backend_cpu_reg`. It does not define `ggml_backend_hexagon_reg`. It does not depend on `libOpenCL.so`, `libssl`, or `libcurl`.
+
+Active acceleration in this APK: **OpenCL and CPU**. Hexagon is not active. CPU code is built for `armv9.2-a+dotprod+i8mm` (NEON, dot product, and i8mm).
 
 Unit tests: 15 tests, 0 failures (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`).
 
@@ -92,9 +102,11 @@ Fold and unfold while a session is running. The listener is not tied to the acti
 
 Use **Local models** and the system file picker. Files stay in app-private storage.
 
-- Sico-GUI-4B weights: GGUF, Q4_K_M recommended (`sico-gui.gguf`)
-- Sico-GUI mmproj: f16 GGUF (`sico-gui.mmproj`)
-- Fluid Speech Pro int8 ONNX, when you have a linked build later: `encoder.onnx`, `decoder.onnx`, `joiner.onnx`, `tokens.txt`
+- Sico-GUI-4B weights: GGUF, Q4_K_M (`sico-gui.gguf`)
+- Sico-GUI mmproj: f16 GGUF for the Qwen3.5 vision projector (`sico-gui.mmproj`)
+- Fluid Speech Pro int8 ONNX, NeMo Parakeet TDT transducer: `encoder.onnx`, `decoder.onnx`, `joiner.onnx`, `tokens.txt`
+
+Silero VAD is already in the app. You do not import it. Both Sico files are required before a screenshot is sent to the model. All four Fluid files are required before sherpa-onnx takes the microphone.
 
 Paste a SHA-256 before import if you want the copy rejected unless it matches. Import can be skipped. Voice commands and the accessibility tree work without these files.
 
