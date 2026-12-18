@@ -1,0 +1,749 @@
+package com.voxai.local.runtime
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
+import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
+import com.voxai.local.core.command.Layer
+import com.voxai.local.core.command.MediaControl
+import com.voxai.local.core.command.ParsedCommand
+import com.voxai.local.core.command.ScrollDirection
+import com.voxai.local.core.command.actionLabel
+import com.voxai.local.core.device.RamTier
+import com.voxai.local.core.device.ResourcePlan
+import com.voxai.local.core.device.ResourcePlanner
+import com.voxai.local.core.latency.LatencyReport
+import com.voxai.local.core.model.ModelKind
+import com.voxai.local.core.model.Sha256
+import com.voxai.local.core.planner.CommandPlanner
+import com.voxai.local.core.planner.Plan
+import com.voxai.local.core.planner.PlannerInput
+import com.voxai.local.core.router.Route
+import com.voxai.local.core.safety.ActionRisk
+import com.voxai.local.core.safety.ConfirmationMachine
+import com.voxai.local.core.safety.ConfirmState
+import com.voxai.local.core.safety.KillSwitch
+import com.voxai.local.core.safety.SafetyGuard
+import com.voxai.local.core.tree.UiTreeMatcher
+import com.voxai.local.core.tree.TreeMatch
+import com.voxai.local.core.tree.UiNode
+import com.voxai.local.core.vision.Coordinates
+import com.voxai.local.core.vision.InferenceBackend
+import com.voxai.local.core.vision.SicoPrompt
+import com.voxai.local.core.vision.ToolCall
+import com.voxai.local.core.vision.VisionController
+import com.voxai.local.core.vision.VisionOutcome
+import com.voxai.local.core.vision.VisionRequest
+import com.voxai.local.core.vision.selectInferenceBackend
+import com.voxai.local.core.voice.SttBackend
+import com.voxai.local.data.ImportResult
+import com.voxai.local.data.ModelRepository
+import com.voxai.local.data.ModelSnapshot
+import com.voxai.local.device.AppActions
+import com.voxai.local.service.VoxSessionService
+import com.voxai.local.ui.VoxUiState
+import com.voxai.local.util.SafeLog
+import com.voxai.local.vision.NativeLlamaRuntime
+import com.voxai.local.voice.FluidSpeechPipeline
+import com.voxai.local.voice.SpeechController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class VoxRuntime(private val app: Context) : SpeechController.Listener {
+    val state = MutableStateFlow(VoxUiState())
+    val models = ModelRepository(app)
+
+    @Volatile var bridge: A11yBridge? = null
+
+    private val safety = SafetyGuard()
+    private val planner = CommandPlanner(safety = safety)
+    private val matcher = UiTreeMatcher(safety)
+    private val vision = VisionController(safety = safety)
+    private val actions = AppActions(app, safety)
+    private val nativeRuntime = NativeLlamaRuntime()
+    private val fluid = FluidSpeechPipeline()
+    private val machine = ConfirmationMachine()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var confirmState = machine.idle()
+    private var pending: (() -> Unit)? = null
+    private var ticker: Job? = null
+    private var executing = false
+    private var session: SessionHost? = null
+    private var speech: SpeechController? = null
+    private var ignoreTouchUntil = 0L
+    private var plan = ResourcePlan(RamTier.GB_12, 4, 3072, 3584, 2, true)
+    private var modelsChecked = false
+
+    init {
+        scope.launch(Dispatchers.Default) {
+            val memory = ActivityManager.MemoryInfo()
+            app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
+            plan = ResourcePlanner.plan(memory.totalMem)
+            val nativeStatus = nativeRuntime.prepare(plan)
+            models.sweepPartials()
+            models.verifyOrDelete()
+            modelsChecked = true
+            withContext(Dispatchers.Main) {
+                publishHardware(nativeStatus, models.snapshot())
+                refreshSignals()
+            }
+        }
+    }
+
+    fun snapshot(): ModelSnapshot = models.snapshot()
+
+    fun refreshSignals() {
+        val mic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notifications = ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        state.update {
+            it.copy(
+                micGranted = mic,
+                notificationsGranted = notifications,
+                overlayGranted = Settings.canDrawOverlays(app),
+                accessibilityOn = bridge != null,
+            )
+        }
+    }
+
+    fun onAccessibilityChanged(connected: Boolean) {
+        state.update { it.copy(accessibilityOn = connected) }
+    }
+
+    fun startListening() {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            state.update { it.copy(status = "Allow the microphone to listen.") }
+            return
+        }
+        val intent = Intent(app, VoxSessionService::class.java).setAction(VoxSessionService.ACTION_LISTEN)
+        ContextCompat.startForegroundService(app, intent)
+    }
+
+    fun onSessionReady(host: SessionHost, controller: SpeechController) {
+        session = host
+        speech = controller
+        controller.start()
+        state.update { it.copy(listening = true, status = "Listening", partial = "") }
+        SafeLog.code("session.listen")
+    }
+
+    fun onSessionDestroyed(host: SessionHost) {
+        if (session === host) {
+            session = null
+            speech = null
+            state.update { it.copy(listening = false) }
+        }
+    }
+
+    fun stopListening() {
+        cancelConfirmation(flash = false)
+        executing = false
+        vision.reset()
+        val controller = speech
+        val host = session
+        speech = null
+        session = null
+        controller?.stop()
+        host?.shutdown()
+        flash()
+        state.update {
+            it.copy(
+                listening = false,
+                partial = "",
+                confirming = false,
+                confirmBanner = "",
+                status = "Stopped",
+            )
+        }
+        SafeLog.code("session.stop")
+    }
+
+    fun onUserTouch() {
+        if (SystemClock.elapsedRealtime() < ignoreTouchUntil) return
+        if (confirmState.phase != ConfirmState.Phase.ARMED && !executing) return
+        cancelConfirmation(flash = false)
+        executing = false
+        vision.reset()
+        flash()
+        state.update { it.copy(status = "Stopped", confirming = false, confirmBanner = "") }
+        SafeLog.code("abort.touch")
+    }
+
+    fun noteSyntheticGesture() {
+        ignoreTouchUntil = SystemClock.elapsedRealtime() + 700
+    }
+
+    fun onLowMemory() {
+        vision.reset()
+        nativeRuntime.resetCache()
+        SafeLog.code("trim.memory")
+    }
+
+    fun importModel(uri: Uri, kind: ModelKind, expected: String) {
+        scope.launch {
+            state.update { it.copy(importing = true, status = "Importing model…") }
+            val result = withContext(Dispatchers.IO) { models.import(uri, kind, expected) }
+            modelsChecked = true
+            val snap = models.snapshot()
+            val nativeStatus = nativeRuntime.prepare(plan)
+            state.update {
+                it.copy(
+                    importing = false,
+                    modelsRevision = it.modelsRevision + 1,
+                    status = when (result) {
+                        is ImportResult.Stored -> "Model stored."
+                        is ImportResult.Failed -> result.message
+                    },
+                )
+            }
+            publishHardware(nativeStatus, snap)
+        }
+    }
+
+    fun deleteModel(kind: ModelKind) {
+        scope.launch(Dispatchers.IO) {
+            models.delete(kind)
+            val snap = models.snapshot()
+            withContext(Dispatchers.Main) {
+                state.update { it.copy(modelsRevision = it.modelsRevision + 1, status = "Model removed.") }
+                publishHardware(nativeRuntime.prepare(plan), snap)
+            }
+        }
+    }
+
+    override fun onPartial(text: String) {
+        if (KillSwitch.isAbort(text)) {
+            stopListening()
+            return
+        }
+        state.update { it.copy(partial = text) }
+    }
+
+    override fun onFinal(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        state.update { it.copy(transcript = clean, partial = "") }
+        submitUtterance(clean)
+    }
+
+    override fun onErrorCode(code: Int) {
+        SafeLog.code("stt.$code")
+        if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            state.update { it.copy(status = "Microphone permission is needed.") }
+        }
+    }
+
+    fun submitUtterance(text: String) {
+        val heard = SystemClock.elapsedRealtime()
+        val armed = confirmState.phase == ConfirmState.Phase.ARMED
+        when (val planResult = planner.plan(PlannerInput(text, armed))) {
+            Plan.Abort -> stopListening()
+            Plan.ConfirmNow -> commit()
+            is Plan.Reject -> {
+                cancelConfirmation(flash = false)
+                deliver(planResult.message, planResult.message, 0, heard, answered = true)
+            }
+            is Plan.Run -> {
+                if (planResult.cancelledPending) cancelConfirmation(flash = false)
+                val routeMs = (SystemClock.elapsedRealtime() - heard).coerceAtLeast(0)
+                if (planResult.risk == ActionRisk.CONFIRM) {
+                    arm(planResult.route.command.actionLabel()) {
+                        launch(planResult.route, routeMs, alreadyConfirmed = true)
+                    }
+                } else {
+                    launch(planResult.route, routeMs, alreadyConfirmed = false)
+                }
+            }
+        }
+    }
+
+    private fun launch(route: Route, routeMs: Long, alreadyConfirmed: Boolean) {
+        scope.launch { execute(route, routeMs, alreadyConfirmed) }
+    }
+
+    private suspend fun execute(route: Route, routeMs: Long, alreadyConfirmed: Boolean) {
+        executing = true
+        val started = SystemClock.elapsedRealtime()
+        try {
+            when (val command = route.command) {
+                is ParsedCommand.OpenApp -> deliverAction(actions.openApp(command.target), routeMs, started)
+                is ParsedCommand.MapsSearch -> deliverAction(actions.openMaps(command.query), routeMs, started)
+                is ParsedCommand.OpenSettings -> deliverAction(actions.openSettings(command.panel), routeMs, started)
+                is ParsedCommand.OpenClock -> deliverAction(actions.openClock(command.worldClock), routeMs, started)
+                is ParsedCommand.Volume -> deliverAction(actions.volume(command.direction), routeMs, started)
+                is ParsedCommand.Brightness -> deliverAction(actions.brightness(command.direction), routeMs, started)
+                is ParsedCommand.Media -> deliverAction(actions.media(command.control), routeMs, started)
+                ParsedCommand.Back -> global(AccessibilityService.GLOBAL_ACTION_BACK, "Going back.", routeMs, started)
+                ParsedCommand.Home -> global(AccessibilityService.GLOBAL_ACTION_HOME, "Going home.", routeMs, started)
+                ParsedCommand.Recents -> global(AccessibilityService.GLOBAL_ACTION_RECENTS, "Opening recents.", routeMs, started)
+                ParsedCommand.Notifications -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Opening notifications.", routeMs, started)
+                ParsedCommand.QuickSettings -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "Opening quick settings.", routeMs, started)
+                is ParsedCommand.Scroll -> scroll(command.direction, routeMs, started)
+                is ParsedCommand.Advance -> advance(command.forward, routeMs, started)
+                is ParsedCommand.TapLabel -> tapLabel(command, route, routeMs, started, alreadyConfirmed)
+                is ParsedCommand.TypeText -> typeText(command, route, routeMs, started, alreadyConfirmed)
+                is ParsedCommand.WhereIs -> whereIs(command, route, routeMs, started)
+                ParsedCommand.ReadScreen -> readScreen(routeMs, started)
+                is ParsedCommand.AskScreen -> runVision(command.question, routeMs, started)
+                is ParsedCommand.Unknown -> {
+                    if (route.layer == Layer.VISION) runVision(command.utterance, routeMs, started)
+                    else deliver("I didn't catch a command.", "I didn't catch a command.", routeMs, started, answered = true)
+                }
+            }
+        } catch (_: Exception) {
+            SafeLog.code("action.fail")
+            deliver("That action didn't complete.", "That action didn't complete.", routeMs, started, answered = true)
+        } finally {
+            executing = false
+        }
+    }
+
+    private fun deliverAction(result: com.voxai.local.device.ActionResult, routeMs: Long, started: Long) {
+        deliver(result.message, if (result.ok) null else result.message, routeMs, started, answered = !result.ok)
+    }
+
+    private fun global(action: Int, message: String, routeMs: Long, started: Long) {
+        val current = bridge
+        if (current == null) {
+            val text = "Turn on the VoxAI accessibility service for that."
+            deliver(text, text, routeMs, started, answered = true)
+            return
+        }
+        noteSyntheticGesture()
+        val ok = current.global(action)
+        deliver(if (ok) message else "I couldn't do that.", null, routeMs, started, answered = false)
+    }
+
+    private suspend fun scroll(direction: ScrollDirection, routeMs: Long, started: Long) {
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        val ok = current.scroll(direction)
+        val name = direction.name.lowercase()
+        deliver(if (ok) "Scrolling $name." else "I couldn't scroll.", null, routeMs, started, answered = false)
+    }
+
+    private suspend fun advance(forward: Boolean, routeMs: Long, started: Long) {
+        if (guardScreen(routeMs, started)) return
+        val current = bridge
+        val direction = if (forward) ScrollDirection.DOWN else ScrollDirection.UP
+        val scrolled = current?.scroll(direction) == true
+        if (scrolled) {
+            deliver(if (forward) "Next." else "Previous.", null, routeMs, started, answered = false)
+        } else {
+            val control = if (forward) MediaControl.NEXT else MediaControl.PREVIOUS
+            deliverAction(actions.media(control), routeMs, started)
+        }
+    }
+
+    private suspend fun tapLabel(
+        command: ParsedCommand.TapLabel,
+        route: Route,
+        routeMs: Long,
+        started: Long,
+        alreadyConfirmed: Boolean,
+    ) {
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        when (val match = matcher.matchClick(current.tree(), command.label)) {
+            is TreeMatch.Click -> {
+                val act = {
+                    val actionStart = SystemClock.elapsedRealtime()
+                    val ok = current.click(match.node)
+                    deliver(
+                        if (ok) "Tapped ${command.label}." else "I couldn't tap that.",
+                        null,
+                        routeMs,
+                        actionStart,
+                        answered = false,
+                    )
+                }
+                if (!alreadyConfirmed && safety.assessNode(match.node) == ActionRisk.CONFIRM) {
+                    executing = false
+                    arm("tap ${command.label}", act)
+                } else {
+                    act()
+                }
+            }
+            is TreeMatch.Blocked -> refuse(routeMs, started)
+            else -> if (route.visionFallback) runVision("tap ${command.label}", routeMs, started)
+            else deliver("I couldn't find ${command.label}.", "I couldn't find ${command.label}.", routeMs, started, answered = true)
+        }
+    }
+
+    private suspend fun typeText(
+        command: ParsedCommand.TypeText,
+        route: Route,
+        routeMs: Long,
+        started: Long,
+        alreadyConfirmed: Boolean,
+    ) {
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        when (val match = matcher.matchEdit(current.tree(), null)) {
+            is TreeMatch.FocusText -> {
+                val act = {
+                    val actionStart = SystemClock.elapsedRealtime()
+                    val ok = current.setText(match.node, command.text)
+                    deliver(if (ok) "Entered text." else "I couldn't type into that field.", null, routeMs, actionStart, answered = false)
+                }
+                if (!alreadyConfirmed && safety.assessNode(match.node) == ActionRisk.CONFIRM) {
+                    executing = false
+                    arm("type", act)
+                } else {
+                    act()
+                }
+            }
+            is TreeMatch.Blocked -> refuse(routeMs, started)
+            else -> if (route.visionFallback) runVision("type", routeMs, started)
+            else deliver("I couldn't find a text field.", "I couldn't find a text field.", routeMs, started, answered = true)
+        }
+    }
+
+    private suspend fun whereIs(command: ParsedCommand.WhereIs, route: Route, routeMs: Long, started: Long) {
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        when (val match = matcher.matchAnnotate(current.tree(), command.query)) {
+            is TreeMatch.Annotate -> {
+                current.annotate(match.node.bounds)
+                val text = "Highlighted ${command.query}."
+                deliver(text, text, routeMs, started, answered = true)
+            }
+            is TreeMatch.Blocked -> refuse(routeMs, started)
+            else -> if (route.visionFallback) runVision("where is ${command.query}", routeMs, started)
+            else deliver("I couldn't find ${command.query}.", "I couldn't find ${command.query}.", routeMs, started, answered = true)
+        }
+    }
+
+    private suspend fun readScreen(routeMs: Long, started: Long) {
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        val lines = matcher.read(current.tree()).lines
+        if (lines.isEmpty()) {
+            val text = "I can't see any text on this screen."
+            deliver(text, text, routeMs, started, answered = true)
+        } else {
+            deliver("On screen", lines.joinToString(". "), routeMs, started, answered = true)
+        }
+    }
+
+    private suspend fun runVision(utterance: String, routeMs: Long, started: Long) {
+        if (!modelsChecked) {
+            withContext(Dispatchers.IO) {
+                models.verifyOrDelete()
+                modelsChecked = true
+            }
+        }
+        val snap = models.snapshot()
+        val nativeStatus = nativeRuntime.prepare(plan)
+        if (!snap.sico.ready || !nativeStatus.llamaLinked) {
+            val text = if (!snap.sico.ready) {
+                "The visual model isn't installed. Commands and labeled buttons still work."
+            } else {
+                "The model files are stored on this phone, but the llama.cpp runtime isn't linked in this build."
+            }
+            deliver(text, text, routeMs, started, answered = true)
+            return
+        }
+        if (guardScreen(routeMs, started)) return
+        val current = needBridge(routeMs, started) ?: return
+        vision.reset()
+        var steps = 0
+        while (steps < 8) {
+            val captured = withContext(Dispatchers.Default) { current.capture() }
+            when (captured) {
+                CaptureResult.Secure -> {
+                    refuse(routeMs, started)
+                    return
+                }
+                CaptureResult.Unavailable -> {
+                    val text = "I can't use the screen on this window."
+                    deliver(text, text, routeMs, started, answered = true)
+                    return
+                }
+                is CaptureResult.Image -> {
+                    val imageHash = Sha256.hex(captured.png)
+                    val tree = current.tree()
+                    val prompt = SicoPrompt.userTurn(utterance, SicoPrompt.summarizeTree(tree))
+                    val output = nativeRuntime.generateOrNull(prompt)
+                    val outcome = vision.evaluate(
+                        VisionRequest(
+                            systemHash = SicoPrompt.SYSTEM_HASH,
+                            imageHash = imageHash,
+                            modelOutput = output,
+                            hitNode = null,
+                            packageName = current.currentPackage(),
+                            secureWindow = false,
+                        ),
+                    )
+                    if (!handleVision(outcome, current, routeMs, started)) return
+                    steps++
+                    delay(300)
+                }
+            }
+        }
+        val text = "I stopped at the step limit."
+        deliver(text, text, routeMs, started, answered = true)
+    }
+
+    private fun handleVision(outcome: VisionOutcome, current: A11yBridge, routeMs: Long, started: Long): Boolean {
+        when (outcome) {
+            is VisionOutcome.ModelRequired -> {
+                val text = "The llama.cpp runtime isn't linked in this build."
+                deliver(text, text, routeMs, started, answered = true)
+                return false
+            }
+            is VisionOutcome.Invalid -> {
+                val text = "I couldn't verify that action."
+                deliver(text, text, routeMs, started, answered = true)
+                return false
+            }
+            is VisionOutcome.Blocked -> {
+                refuse(routeMs, started)
+                return false
+            }
+            is VisionOutcome.Stopped -> {
+                val text = "I stopped because that action was repeating."
+                deliver(text, text, routeMs, started, answered = true)
+                return false
+            }
+            is VisionOutcome.Ready -> {
+                val node = pointNode(current, outcome.call)
+                if (node != null && safety.assessNode(node) == ActionRisk.BLOCK) {
+                    refuse(routeMs, started)
+                    return false
+                }
+                val needsConfirm = outcome.risk == ActionRisk.CONFIRM ||
+                    (node != null && safety.assessNode(node) == ActionRisk.CONFIRM)
+                val act = { performCall(outcome.call, current, routeMs) }
+                if (needsConfirm) {
+                    executing = false
+                    arm(outcome.call.name, act)
+                    return false
+                }
+                act()
+                return outcome.call.name != "answer" && outcome.call.name != "navigate"
+            }
+        }
+    }
+
+    private fun performCall(call: ToolCall, current: A11yBridge, routeMs: Long) {
+        val started = SystemClock.elapsedRealtime()
+        val (width, height) = current.screenSize()
+        when (call.name) {
+            "tap" -> {
+                val normX = call.x
+                val normY = call.y
+                if (width <= 0 || height <= 0 || normX == null || normY == null) {
+                    deliver("I couldn't tap that.", null, routeMs, started, answered = false)
+                    return
+                }
+                val x = Coordinates.toPixel(normX, width)
+                val y = Coordinates.toPixel(normY, height)
+                val ok = current.tap(x, y)
+                deliver(if (ok) "Tapped." else "I couldn't tap that.", null, routeMs, started, answered = false)
+            }
+            "type" -> {
+                val text = call.text.orEmpty()
+                val normX = call.x
+                val normY = call.y
+                val node = if (normX != null && normY != null && width > 0 && height > 0) {
+                    matcher.hitTest(current.tree(), Coordinates.toPixel(normX, width), Coordinates.toPixel(normY, height))
+                } else {
+                    null
+                }
+                val editable = node?.takeIf { it.editable } ?: (matcher.matchEdit(current.tree(), null) as? TreeMatch.FocusText)?.node
+                if (editable == null) {
+                    deliver("I couldn't find a text field.", null, routeMs, started, answered = false)
+                    return
+                }
+                val ok = current.setText(editable, text)
+                deliver(if (ok) "Entered text." else "I couldn't type into that field.", null, routeMs, started, answered = false)
+            }
+            "scroll" -> {
+                val direction = when (call.direction) {
+                    "up" -> ScrollDirection.UP
+                    "left" -> ScrollDirection.LEFT
+                    "right" -> ScrollDirection.RIGHT
+                    else -> ScrollDirection.DOWN
+                }
+                val ok = current.scroll(direction)
+                deliver(if (ok) "Scrolling." else "I couldn't scroll.", null, routeMs, started, answered = false)
+            }
+            "navigate" -> {
+                val (action, message) = when (call.target) {
+                    "home" -> AccessibilityService.GLOBAL_ACTION_HOME to "Going home."
+                    "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS to "Opening recents."
+                    "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS to "Opening notifications."
+                    else -> AccessibilityService.GLOBAL_ACTION_BACK to "Going back."
+                }
+                noteSyntheticGesture()
+                val ok = current.global(action)
+                deliver(if (ok) message else "I couldn't do that.", null, routeMs, started, answered = false)
+            }
+            else -> deliver("Answer", call.text.orEmpty(), routeMs, started, answered = true)
+        }
+    }
+
+    private fun pointNode(current: A11yBridge, call: ToolCall): UiNode? {
+        val xNorm = call.x ?: return null
+        val yNorm = call.y ?: return null
+        val (width, height) = current.screenSize()
+        if (width <= 0 || height <= 0) return null
+        return matcher.hitTest(current.tree(), Coordinates.toPixel(xNorm, width), Coordinates.toPixel(yNorm, height))
+    }
+
+    private suspend fun guardScreen(routeMs: Long, started: Long): Boolean {
+        val current = bridge ?: return false
+        val blocked = safety.isSensitivePackage(current.currentPackage()) ||
+            withContext(Dispatchers.Default) { current.probeSecure() }
+        if (!blocked) return false
+        refuse(routeMs, started)
+        return true
+    }
+
+    private fun needBridge(routeMs: Long, started: Long): A11yBridge? {
+        val current = bridge
+        if (current == null) {
+            val text = "Turn on the VoxAI accessibility service for that."
+            deliver(text, text, routeMs, started, answered = true)
+        }
+        return current
+    }
+
+    private fun refuse(routeMs: Long, started: Long) {
+        val text = safety.refusalMessage()
+        deliver(text, text, routeMs, started, answered = true)
+    }
+
+    private fun deliver(status: String, answer: String?, routeMs: Long, actionStarted: Long, answered: Boolean) {
+        val actionMs = (SystemClock.elapsedRealtime() - actionStarted).coerceAtLeast(0)
+        val label = LatencyReport(routeMs.coerceAtLeast(0), actionMs, answered).label()
+        state.update {
+            it.copy(
+                status = status,
+                answer = answer.orEmpty(),
+                latencyLabel = label,
+                partial = "",
+            )
+        }
+        speech?.speak(answer ?: status)
+    }
+
+    private fun arm(label: String, action: () -> Unit) {
+        ticker?.cancel()
+        pending = action
+        val now = SystemClock.elapsedRealtime()
+        confirmState = machine.reduce(machine.idle(), ConfirmationMachine.Event.Arm(label, now))
+        pushConfirm()
+        speech?.speak(confirmState.banner)
+        ticker = scope.launch {
+            while (true) {
+                delay(100)
+                confirmState = machine.reduce(confirmState, ConfirmationMachine.Event.Tick(SystemClock.elapsedRealtime()))
+                if (confirmState.phase == ConfirmState.Phase.COMMITTED) {
+                    val job = pending
+                    pending = null
+                    confirmState = machine.idle()
+                    pushConfirm()
+                    job?.invoke()
+                    break
+                }
+                if (confirmState.phase != ConfirmState.Phase.ARMED) {
+                    pending = null
+                    confirmState = machine.idle()
+                    pushConfirm()
+                    break
+                }
+                pushConfirm()
+            }
+        }
+    }
+
+    private fun commit() {
+        if (confirmState.phase != ConfirmState.Phase.ARMED) return
+        ticker?.cancel()
+        val job = pending
+        pending = null
+        confirmState = machine.idle()
+        pushConfirm()
+        job?.invoke()
+        SafeLog.code("confirm.go")
+    }
+
+    private fun cancelConfirmation(flash: Boolean) {
+        ticker?.cancel()
+        pending = null
+        confirmState = machine.idle()
+        pushConfirm()
+        if (flash) flash()
+    }
+
+    private fun pushConfirm() {
+        val armed = confirmState.phase == ConfirmState.Phase.ARMED
+        state.update {
+            it.copy(
+                confirming = armed,
+                confirmBanner = confirmState.banner,
+                confirmFraction = if (armed) confirmState.elapsedFraction else 0f,
+            )
+        }
+    }
+
+    private fun flash() {
+        state.update { it.copy(flashToken = it.flashToken + 1) }
+    }
+
+    private fun publishHardware(nativeStatus: com.voxai.local.vision.NativeStatus, snap: ModelSnapshot) {
+        val backend = selectInferenceBackend(nativeRuntime.capabilities(nativeStatus))
+        val inference = when (backend) {
+            InferenceBackend.HEXAGON_NPU -> "Hexagon NPU"
+            InferenceBackend.OPENCL -> "OpenCL"
+            InferenceBackend.CPU -> "CPU"
+            InferenceBackend.NOT_LINKED -> buildString {
+                append("llama.cpp not linked")
+                if (nativeStatus.hexagon) append(" · Hexagon present")
+                else if (nativeStatus.openCl) append(" · OpenCL present")
+            }
+        }
+        val ram = when (plan.tier) {
+            RamTier.GB_16 -> "16 GB plan · ${plan.threads} threads · context ${plan.contextTokens}"
+            RamTier.GB_12 -> "12 GB plan · ${plan.threads} threads · context ${plan.contextTokens}"
+        }
+        val stt = when (fluid.select(snap.fluid.complete, SpeechRecognizer.isRecognitionAvailable(app))) {
+            SttBackend.FLUID_ONNX -> "Fluid Speech Pro"
+            SttBackend.ANDROID_RECOGNIZER -> if (snap.fluid.complete) {
+                "Fluid files stored · Android speech recognizer"
+            } else {
+                "Android speech recognizer"
+            }
+            SttBackend.NONE -> "No speech recognizer on this device"
+        }
+        val model = when {
+            snap.sico.ready && nativeStatus.llamaLinked -> "Sico-GUI ready"
+            snap.sico.ready -> "Sico-GUI files verified · llama.cpp not linked"
+            else -> "Visual model not imported"
+        }
+        state.update {
+            it.copy(
+                inferenceLine = inference,
+                ramLine = ram,
+                sttLine = stt,
+                modelLine = model,
+                modelsRevision = it.modelsRevision + 1,
+            )
+        }
+    }
+}

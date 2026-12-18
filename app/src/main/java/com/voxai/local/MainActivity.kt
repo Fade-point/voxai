@@ -1,0 +1,145 @@
+package com.voxai.local
+
+import android.Manifest
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.voxai.local.core.model.ModelKind
+import com.voxai.local.data.OnboardingStore
+import com.voxai.local.ui.HomeActions
+import com.voxai.local.ui.VoxHome
+import com.voxai.local.ui.VoxModels
+import com.voxai.local.ui.VoxOnboarding
+import com.voxai.local.ui.rememberFoldDecision
+import com.voxai.local.ui.rememberModelNote
+import com.voxai.local.ui.theme.VoxTheme
+
+class MainActivity : ComponentActivity() {
+    private val runtime by lazy { (application as VoxApp).runtime }
+    private val store by lazy { OnboardingStore(this) }
+    private var pendingKind: ModelKind? = null
+    private var expectedHash: String = ""
+    private val configTick = mutableIntStateOf(0)
+    private var showModels by mutableStateOf(false)
+    private var guideDone by mutableStateOf(false)
+    private var step by mutableIntStateOf(0)
+
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val kind = pendingKind
+        pendingKind = null
+        if (uri != null && kind != null) runtime.importModel(uri, kind, expectedHash)
+    }
+
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        runtime.refreshSignals()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        guideDone = store.isDone()
+        setContent {
+            val state by runtime.state.collectAsState()
+            val posture = rememberFoldDecision(configTick.intValue)
+            val revision = state.modelsRevision
+            val snapshot = remember(revision) { runtime.snapshot() }
+            VoxTheme {
+                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    when {
+                        !guideDone -> VoxOnboarding(
+                            step = step,
+                            state = state,
+                            onStep = { step = it },
+                            onFinish = {
+                                store.setDone(true)
+                                guideDone = true
+                            },
+                            onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
+                            onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
+                            onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
+                            onPermissions = { askPermissions() },
+                        )
+                        showModels -> VoxModels(
+                            snapshot = snapshot,
+                            importing = state.importing,
+                            note = rememberModelNote(state),
+                            onImport = { kind, hash ->
+                                pendingKind = kind
+                                expectedHash = hash
+                                picker.launch(arrayOf("*/*"))
+                            },
+                            onDelete = { runtime.deleteModel(it) },
+                            onBack = { showModels = false },
+                        )
+                        else -> VoxHome(
+                            state = state,
+                            posture = posture,
+                            actions = HomeActions(
+                                onToggleListen = {
+                                    if (state.listening) runtime.stopListening() else runtime.startListening()
+                                },
+                                onSubmit = { runtime.submitUtterance(it) },
+                                onOpenModels = { showModels = true },
+                                onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
+                                onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
+                                onPermissions = { askPermissions() },
+                                onBrightness = { open(Settings.ACTION_MANAGE_WRITE_SETTINGS, packageUri()) },
+                                onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
+                                onResetGuide = {
+                                    store.setDone(false)
+                                    step = 0
+                                    guideDone = false
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runtime.refreshSignals()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        configTick.intValue++
+    }
+
+    private fun askPermissions() {
+        permissions.launch(
+            arrayOf(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ),
+        )
+    }
+
+    private fun packageUri(): Uri = Uri.fromParts("package", packageName, null)
+
+    private fun open(action: String, data: Uri?) {
+        val intent = Intent(action)
+        if (data != null) intent.data = data
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+}
