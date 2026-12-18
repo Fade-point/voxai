@@ -1,0 +1,184 @@
+package com.voxai.local.voice
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.ArrayDeque
+import java.util.Locale
+
+class SpeechController(
+    context: Context,
+    private val listener: Listener,
+) : RecognitionListener {
+    interface Listener {
+        fun onPartial(text: String)
+        fun onFinal(text: String)
+        fun onErrorCode(code: Int)
+    }
+
+    private val appContext = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var sessionActive = false
+    private var speaking = false
+    private val pending = ArrayDeque<String>()
+    private var restart: Runnable? = null
+
+    init {
+        tts = TextToSpeech(appContext) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+
+                    override fun onDone(utteranceId: String?) {
+                        speaking = false
+                        main.post { if (sessionActive) startRecognizer() }
+                    }
+
+                    @Deprecated("legacy callback")
+                    override fun onError(utteranceId: String?) {
+                        speaking = false
+                        main.post { if (sessionActive) startRecognizer() }
+                    }
+                })
+            }
+            flushPending()
+        }
+    }
+
+    fun start() {
+        sessionActive = true
+        if (!speaking) startRecognizer()
+    }
+
+    fun stop() {
+        sessionActive = false
+        speaking = false
+        pending.clear()
+        restart?.let { main.removeCallbacks(it) }
+        stopRecognizer()
+        tts?.stop()
+    }
+
+    fun release() {
+        stop()
+        recognizer?.destroy()
+        recognizer = null
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+    }
+
+    fun speak(text: String) {
+        val chunk = text.trim().take(MAX_SPOKEN)
+        if (chunk.isEmpty()) return
+        stopRecognizer()
+        if (!ttsReady || tts == null) {
+            pending.addLast(chunk)
+            return
+        }
+        speaking = true
+        tts?.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE)
+    }
+
+    override fun onReadyForSpeech(params: Bundle?) = Unit
+
+    override fun onBeginningOfSpeech() = Unit
+
+    override fun onRmsChanged(rmsdB: Float) = Unit
+
+    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+    override fun onEndOfSpeech() = Unit
+
+    override fun onError(error: Int) {
+        listener.onErrorCode(error)
+        if (!sessionActive || speaking) return
+        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return
+        scheduleRestart()
+    }
+
+    override fun onResults(results: Bundle?) {
+        val text = firstText(results)
+        if (!text.isNullOrEmpty()) listener.onFinal(text)
+        if (sessionActive && !speaking) scheduleRestart()
+    }
+
+    override fun onPartialResults(partialResults: Bundle?) {
+        val text = firstText(partialResults) ?: return
+        if (text.isNotEmpty()) listener.onPartial(text)
+    }
+
+    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+    private fun startRecognizer() {
+        if (!sessionActive || speaking) return
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            listener.onErrorCode(SpeechRecognizer.ERROR_CLIENT)
+            return
+        }
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).also {
+                it.setRecognitionListener(this)
+            }
+        }
+        try {
+            recognizer?.startListening(recognizerIntent())
+        } catch (_: SecurityException) {
+            listener.onErrorCode(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+        }
+    }
+
+    private fun stopRecognizer() {
+        try {
+            recognizer?.stopListening()
+            recognizer?.cancel()
+        } catch (_: RuntimeException) {
+            // The recognizer can already be gone.
+        }
+    }
+
+    private fun scheduleRestart() {
+        restart?.let { main.removeCallbacks(it) }
+        val runnable = Runnable { startRecognizer() }
+        restart = runnable
+        main.postDelayed(runnable, RESTART_DELAY_MS)
+    }
+
+    private fun flushPending() {
+        if (!ttsReady) return
+        val next = pending.pollFirst() ?: return
+        speak(next)
+    }
+
+    private fun recognizerIntent(): Intent {
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        }
+    }
+
+    private fun firstText(bundle: Bundle?): String? {
+        return bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+    }
+
+    companion object {
+        private const val UTTERANCE = "vox"
+        private const val MAX_SPOKEN = 400
+        private const val RESTART_DELAY_MS = 280L
+    }
+}
