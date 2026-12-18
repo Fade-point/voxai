@@ -55,54 +55,54 @@ android {
     }
 
     val voxKeystorePath = System.getenv("VOXAI_KEYSTORE_PATH")?.trim().orEmpty()
-      val voxKeystorePassword = System.getenv("VOXAI_KEYSTORE_PASSWORD").orEmpty()
-      val voxKeyAlias = System.getenv("VOXAI_KEY_ALIAS")?.trim().orEmpty()
-      val voxKeyPassword = System.getenv("VOXAI_KEY_PASSWORD").orEmpty()
-      val voxSigningValues = linkedMapOf(
-          "VOXAI_KEYSTORE_PATH" to voxKeystorePath,
-          "VOXAI_KEYSTORE_PASSWORD" to voxKeystorePassword,
-          "VOXAI_KEY_ALIAS" to voxKeyAlias,
-          "VOXAI_KEY_PASSWORD" to voxKeyPassword,
-      )
-      val voxSigningRequested = voxSigningValues.values.all { it.isNotEmpty() }
-      if (!voxSigningRequested && voxSigningValues.values.any { it.isNotEmpty() }) {
-          val missing = voxSigningValues.filterValues { it.isEmpty() }.keys.joinToString(", ")
-          throw GradleException("Release signing env is incomplete. Missing $missing")
-      }
-      val voxKeystoreFile = if (voxSigningRequested) {
-          val candidate = File(voxKeystorePath)
-          val store = if (candidate.isAbsolute) candidate else rootProject.file(voxKeystorePath)
-          if (!store.isFile) throw GradleException("VOXAI_KEYSTORE_PATH is not a file")
-          store
-      } else {
-          null
-      }
-  
-      signingConfigs {
-          if (voxKeystoreFile != null) {
-              create("release") {
-                  storeFile = voxKeystoreFile
-                  storePassword = voxKeystorePassword
-                  keyAlias = voxKeyAlias
-                  keyPassword = voxKeyPassword
-              }
-          }
-      }
-  
-      buildTypes {
-          release {
-              isMinifyEnabled = true
-              isShrinkResources = true
-              isDebuggable = false
-              proguardFiles(
-                  getDefaultProguardFile("proguard-android-optimize.txt"),
-                  "proguard-rules.pro",
-              )
-              if (voxSigningRequested) {
-                  signingConfig = signingConfigs.getByName("release")
-              }
-          }
-      }
+    val voxKeystorePassword = System.getenv("VOXAI_KEYSTORE_PASSWORD").orEmpty()
+    val voxKeyAlias = System.getenv("VOXAI_KEY_ALIAS")?.trim().orEmpty()
+    val voxKeyPassword = System.getenv("VOXAI_KEY_PASSWORD").orEmpty()
+    val voxSigningValues = linkedMapOf(
+        "VOXAI_KEYSTORE_PATH" to voxKeystorePath,
+        "VOXAI_KEYSTORE_PASSWORD" to voxKeystorePassword,
+        "VOXAI_KEY_ALIAS" to voxKeyAlias,
+        "VOXAI_KEY_PASSWORD" to voxKeyPassword,
+    )
+    val voxSigningRequested = voxSigningValues.values.all { it.isNotEmpty() }
+    if (!voxSigningRequested && voxSigningValues.values.any { it.isNotEmpty() }) {
+        val missing = voxSigningValues.filterValues { it.isEmpty() }.keys.joinToString(", ")
+        throw GradleException("Release signing env is incomplete. Missing $missing")
+    }
+    val voxKeystoreFile = if (voxSigningRequested) {
+        val candidate = File(voxKeystorePath)
+        val store = if (candidate.isAbsolute) candidate else rootProject.file(voxKeystorePath)
+        if (!store.isFile) throw GradleException("VOXAI_KEYSTORE_PATH is not a file")
+        store
+    } else {
+        null
+    }
+
+    signingConfigs {
+        if (voxKeystoreFile != null) {
+            create("release") {
+                storeFile = voxKeystoreFile
+                storePassword = voxKeystorePassword
+                keyAlias = voxKeyAlias
+                keyPassword = voxKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (voxSigningRequested) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
   
       compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

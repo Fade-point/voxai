@@ -13,9 +13,14 @@ separate monotonic integer stored in `version.properties`.
 ### Added
 
 - `version.properties` is now the single source of truth for `versionName` and `versionCode`. The shipped values stay `1.1.0` and `2`.
-- `scripts/release-checksums.sh` generates and verifies `SHA256SUMS` for release APKs.
+- `scripts/release-checksums.sh` generates and verifies `SHA256SUMS.txt` for `VoxAI-v<version>-arm64-v8a.apk`.
 - Developer documentation: `ARCHITECTURE.md`, `SECURITY.md`, and `CONTRIBUTING.md`.
 - KDoc on the public Kotlin API and Doxygen-style comments on `app/src/main/cpp/vox_runtime.cpp`.
+- Obtainium setup for the public GitHub repository. Stable releases publish `VoxAI-v<version>-arm64-v8a.apk` and `SHA256SUMS.txt`. No personal access token is required.
+
+### Security
+
+- The release keystore is not stored in git. `app/build.gradle.kts` and `scripts/resign-apk.sh` read `VOXAI_KEYSTORE_PATH`, `VOXAI_KEYSTORE_PASSWORD`, `VOXAI_KEY_ALIAS`, and `VOXAI_KEY_PASSWORD`. Unset variables leave the release unsigned.
 
 ## [1.1.0] - 2026-12-18
 

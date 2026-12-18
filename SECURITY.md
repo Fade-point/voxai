@@ -15,7 +15,7 @@ VoxAI is a sideloaded accessibility controller. It can read a window, tap, and t
 - A tampered APK that adds a network permission or a cleartext flag.
 - A command, or a control label, that would move money, reveal a password, or send a message without a pause.
 
-**What this does not claim.** A compromised OS, a debugger attached to a `debuggable` build you made yourself, or another accessibility service with equal power is outside this model. The sideload keystore in the repository is a convenience key. Anyone with the repo can sign an APK that Android will treat as the same signer if you installed that key. Replace it before you share a build. See [Signing](#signing).
+**What this does not claim.** A compromised OS, a debugger attached to a `debuggable` build you made yourself, or another accessibility service with equal power is outside this model. The release signing key is not in this repository. Anyone who has that private key can sign an update Android will accept over an existing install. See [Signing](#signing).
 
 ## Zero-network invariant
 
@@ -106,25 +106,37 @@ Imports land in `context.filesDir/models/`, which is app-private. The copy uses 
 
 ## Signing
 
-Release and debug builds both use `signingConfigs.sideload`:
+The release keystore stays outside git. `app/build.gradle.kts` signs a release only when all of these are set:
+
+- `VOXAI_KEYSTORE_PATH`
+- `VOXAI_KEYSTORE_PASSWORD`
+- `VOXAI_KEY_ALIAS`
+- `VOXAI_KEY_PASSWORD`
+
+If none are set, the release APK is unsigned and the debug build type keeps the Android debug key. If some are set and others are empty, configuration fails and names the missing variables. `scripts/resign-apk.sh` uses the same variables. Passwords are given to `apksigner` as `env:` references.
+
+Obtainium upgrades in place only when every GitHub Release APK uses this same certificate and a higher `versionCode`:
 
 | Field | Value |
 | --- | --- |
-| File | `the private release keystore` |
-| Alias | `voxai` |
 | Certificate subject | `CN=VoxAI Sideload` |
+| Certificate SHA-256 | `77:CE:E5:62:2E:DF:A5:7E:9D:88:1B:2C:05:81:FF:F2:AD:56:66:32:3C:2C:B1:A1:FC:7B:54:F0:7C:EA:72:46` |
+| Release tag | `vMAJOR.MINOR.PATCH`, published as a non-draft, non-prerelease GitHub Release |
+| APK asset | `VoxAI-v<MAJOR>.<MINOR>.<PATCH>-arm64-v8a.apk` |
+| Checksum asset | `SHA256SUMS.txt` |
 
-Treat this key as public. It exists so a developer can sideload a build that matches the audited signer. `scripts/resign-apk.sh` zipaligns and signs with a keystore you pass in, then runs `apksigner verify --verbose`. Point `signingConfigs.sideload` at that keystore if you want `assembleRelease` to use it.
+The repository is public, so Obtainium does not need a GitHub token. The APK filter is `VoxAI-v.*-arm64-v8a\.apk`.
 
 Verify an APK you did not just build:
 
 ```sh
-sha256sum VoxAI.apk
-stat -c '%s' VoxAI.apk
-apksigner verify --verbose --print-certs VoxAI.apk
+sha256sum VoxAI-v1.1.0-arm64-v8a.apk
+stat -c '%s' VoxAI-v1.1.0-arm64-v8a.apk
+apksigner verify --verbose --print-certs VoxAI-v1.1.0-arm64-v8a.apk
+sha256sum --strict -c SHA256SUMS.txt
 ```
 
-The v1.1.0 artifact is 47,720,691 bytes with SHA-256 `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79`, and it verified as APK Signature Scheme v2. After a local release build, `scripts/release-checksums.sh generate` writes `SHA256SUMS`, and `verify` checks it.
+The audited v1.1.0 bytes are 47,720,691 bytes with SHA-256 `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79`, and that APK verified as APK Signature Scheme v2. `scripts/release-checksums.sh generate` writes `output/SHA256SUMS.txt` next to the renamed APK, and `verify` checks it.
 
 ## Backlog
 
@@ -134,4 +146,4 @@ These are not done. They are the next hardening steps, recorded so a later chang
 
 **R8 log stripping.** `proguard-rules.pro` does not assume `android.util.Log` calls have no side effects. `SafeLog.code` uses `Log.i`. A blanket `-assumenosideeffects` rule on `Log.d`, `Log.v`, and `Log.i` would also remove those status codes unless `SafeLog` is kept or the rule is limited to `d` and `v`. Until that rule exists, release builds still emit the short `VoxAI` info codes.
 
-**Sideload key.** Replace `the private release keystore` for any build you hand to someone else, and do not reuse `versionCode` 2 for that build.
+**Signing key custody.** The private key lives outside the repository. Keep the `VOXAI_KEYSTORE_*` values out of CI logs, and do not reuse `versionCode` 2 for a later APK.

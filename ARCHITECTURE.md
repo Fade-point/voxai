@@ -22,7 +22,7 @@ flowchart TB
   app --> aar["app/libs/sherpa-onnx-arm64.aar"]
   app --> kernels["libadreno-opencl-kernels.so"]
   version["version.properties"] --> gradle["app/build.gradle.kts"]
-  keystore["the private release keystore"] --> gradle
+  keystore["VOXAI_KEYSTORE_PATH, not in git"] --> gradle
 ```
 
 `core/` is plain Kotlin on JDK 17. It has no Android imports, which is why the router, the tool-call parser, the fold rules, and the safety policy can be unit tested on a desktop JVM. `app/` is the Android application: Compose UI, services, the overlay, sherpa-onnx, and JNI.

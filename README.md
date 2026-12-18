@@ -43,9 +43,9 @@ The accessibility service draws a dark pill at the top center: a cyan waveform w
 | `app/src/main/assets/silero_vad.onnx` | Bundled Silero VAD. Not an imported model. |
 | `app/src/main/jniLibs/arm64-v8a/libadreno-opencl-kernels.so` | Adreno OpenCL kernels loaded beside `libvoxruntime.so`. |
 | `scripts/build-llama-android.sh` | Cross-compiles llama.cpp `5dc06f60` (with `mtmd`) and a static OpenCL ICD loader. |
-| `scripts/resign-apk.sh` | Re-signs an APK with your own keystore. |
-| `scripts/release-checksums.sh` | Writes and checks `SHA256SUMS` for release APKs. |
-| `the private release keystore` | Public sideload key. Replace it before you share a build. |
+| `scripts/resign-apk.sh` | Re-signs an APK with `VOXAI_KEYSTORE_*` environment variables. |
+| `scripts/release-checksums.sh` | Writes `output/VoxAI-v<version>-arm64-v8a.apk` and `output/SHA256SUMS.txt`. |
+| Release keystore | Not in git. `VOXAI_KEYSTORE_PATH` points at it when you sign a release. |
 | `version.properties` | `VERSION_MAJOR`, `VERSION_MINOR`, `VERSION_PATCH`, `VERSION_CODE`, `VERSION_NAME`. |
 
 `settings.gradle.kts` includes `:core` and `:app`. `app` depends on `core`.
@@ -77,12 +77,14 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 Native flags for this phone: `arm64-v8a`, `armv9.2-a+dotprod+i8mm`, `GGML_OPENCL=ON` with Adreno kernels, `GGML_HEXAGON=OFF`. OpenCL is linked statically through the Khronos ICD loader and pointed at `/vendor/lib64/libOpenCL.so` when that file is on the phone. If OpenCL does not come up, generation stays on the CPU. The home screen reports the backend the phone actually registered: `OpenCL, CPU fallback`, `CPU`, or `Hexagon NPU` only if a Hexagon backend was compiled and a device registered. This release compiles Hexagon out.
 
-Release signing uses `the private release keystore`:
+Release signing reads four environment variables. When any of them is unset, the release APK is unsigned and the debug build uses the Android debug key, so CI can run without a secret:
 
-- Alias: `voxai`
-- Certificate: `CN=VoxAI Sideload`
+- `VOXAI_KEYSTORE_PATH`
+- `VOXAI_KEYSTORE_PASSWORD`
+- `VOXAI_KEY_ALIAS`
+- `VOXAI_KEY_PASSWORD`
 
-This key is only for sideloading. Replace it before you share a build. `scripts/resign-apk.sh` signs an APK with your own keystore. You can also point `signingConfigs.sideload` in `app/build.gradle.kts` at your key and run `assembleRelease` again.
+`scripts/resign-apk.sh` uses the same variables. Obtainium can upgrade in place only when every published APK is signed with the same certificate. The release certificate SHA-256 is `77:CE:E5:62:2E:DF:A5:7E:9D:88:1B:2C:05:81:FF:F2:AD:56:66:32:3C:2C:B1:A1:FC:7B:54:F0:7C:EA:72:46`.
 
 ## Sideload and restricted settings
 
@@ -97,6 +99,24 @@ This key is only for sideloading. Replace it before you share a build. `scripts/
 9. Say **stop**, tap Stop on the pill, or tap Stop on the notification to end the session.
 
 Fold and unfold while a session is running. The listener is the foreground microphone service, not the activity.
+
+## Auto-Updates via Obtainium
+
+`https://github.com/Fade-point/voxai` is a public repository. Obtainium can check GitHub Releases and download the APK with no GitHub personal access token.
+
+On a Galaxy Z Fold 8:
+
+1. Install Obtainium from its official source.
+2. Add an app. Set the app source URL to `https://github.com/Fade-point/voxai`.
+3. Choose GitHub Releases as the release source. Track stable releases only. Obtainium should follow non-prerelease tags of the form `vMAJOR.MINOR.PATCH` (`v1.1.0`, not a draft and not a prerelease).
+4. Set the APK filter regex to `VoxAI-v.*-arm64-v8a\.apk`.
+
+Each stable release attaches two assets:
+
+- `VoxAI-v<MAJOR>.<MINOR>.<PATCH>-arm64-v8a.apk` (for 1.1.0 that name is `VoxAI-v1.1.0-arm64-v8a.apk`)
+- `SHA256SUMS.txt`, the `sha256sum` listing for that APK
+
+After Obtainium installs the first signed build, later releases upgrade in place. That requires a strictly increasing `versionCode` and the same signing certificate on every APK. The first install still needs the sideload steps above, including **Allow restricted settings**, because VoxAI is not from the Play Store.
 
 ## Import local models
 
@@ -131,18 +151,24 @@ The v1.1.0 release APK that was audited with this tree:
 Check a file you received:
 
 ```sh
-sha256sum VoxAI.apk
-stat -c '%s' VoxAI.apk
+sha256sum VoxAI-v1.1.0-arm64-v8a.apk
+stat -c '%s' VoxAI-v1.1.0-arm64-v8a.apk
 ```
 
-Both the digest and the size must match. After you build your own release:
+Both the digest and the size must match. `SHA256SUMS.txt` from the same release checks the basename:
+
+```sh
+sha256sum --strict -c SHA256SUMS.txt
+```
+
+After you build your own release, name the Obtainium assets and verify them:
 
 ```sh
 scripts/release-checksums.sh generate
 scripts/release-checksums.sh verify
 ```
 
-`generate` writes `SHA256SUMS` at the repository root. `verify` runs `sha256sum --strict -c` from that root. APKs are gitignored. Commit `SHA256SUMS` only when you publish a release artifact.
+`generate` copies the APK to `output/VoxAI-v<version>-arm64-v8a.apk` and writes `output/SHA256SUMS.txt`. `verify` runs `sha256sum --strict -c` in the directory that holds the checksum file. `output/` and `*.apk` are gitignored. Attach those two files to the GitHub Release. Do not commit them.
 
 Checks that were recorded on the audited v1.1.0 APK:
 

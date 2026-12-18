@@ -36,18 +36,23 @@ Semantic Versioning 2.0.0 applies to `versionName`. Android `versionCode` is a s
 
 Checklist for a release bump:
 
-1. Edit `version.properties`. Set `VERSION_NAME` to the same `MAJOR.MINOR.PATCH` triple.
+1. Edit `version.properties`. Set `VERSION_NAME` to the same `MAJOR.MINOR.PATCH` triple. Increase `VERSION_CODE` by at least 1. Never reuse or decrease a `versionCode`. Obtainium and Android both refuse a downgrade.
 2. Move `[Unreleased]` notes into a new `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md`. Follow Keep a Changelog 1.1.0 categories (`Added`, `Changed`, `Fixed`, `Security`, and the others when they apply). Leave a fresh empty `[Unreleased]` section.
-3. Run `./gradlew test verifyNoForbiddenPermissions assembleRelease`.
-4. Run `scripts/release-checksums.sh generate` and `scripts/release-checksums.sh verify`. Record the byte size and SHA-256 in the changelog.
-5. Commit those files. Tag the release commit, annotated, and push the tag:
+3. Export the same release keystore on every build. The file stays outside git. `VOXAI_KEYSTORE_PATH`, `VOXAI_KEYSTORE_PASSWORD`, `VOXAI_KEY_ALIAS`, and `VOXAI_KEY_PASSWORD` must all be set. The certificate SHA-256 must stay `77:CE:E5:62:2E:DF:A5:7E:9D:88:1B:2C:05:81:FF:F2:AD:56:66:32:3C:2C:B1:A1:FC:7B:54:F0:7C:EA:72:46`. A different key forces users to uninstall before Obtainium can install the next APK.
+4. Run `./gradlew test verifyNoForbiddenPermissions assembleRelease`.
+5. Run `scripts/release-checksums.sh generate` and `scripts/release-checksums.sh verify`. That writes `output/VoxAI-vX.Y.Z-arm64-v8a.apk` and `output/SHA256SUMS.txt`. Record the byte size and SHA-256 in the changelog.
+6. Commit the version and changelog. Tag the release commit, annotated, as `vX.Y.Z` (the SemVer tag, not a prerelease suffix). Push the tag.
 
 ```sh
 git tag -a vX.Y.Z <release-commit> -m "vX.Y.Z — short summary"
 git push origin vX.Y.Z
 ```
 
-Do not move an existing tag. Ship a new patch version instead.
+7. Publish a GitHub Release for that tag. It must be a stable release: not a draft, and not marked prerelease. Attach two assets directly:
+   - `VoxAI-v<MAJOR>.<MINOR>.<PATCH>-arm64-v8a.apk`
+   - `SHA256SUMS.txt`
+
+Obtainium on the public repo `https://github.com/Fade-point/voxai` selects assets with `VoxAI-v.*-arm64-v8a\.apk`. No GitHub token is required. Do not move an existing tag. Ship a new patch version instead.
 
 The v1.1.0 APK that matches tag `v1.1.0` is 47,720,691 bytes, SHA-256 `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79`.
 
@@ -96,4 +101,6 @@ Do not change control flow in a comment-only change. If a comment and the code d
 
 ## Signing notes
 
-`the private release keystore` (alias `voxai`, `CN=VoxAI Sideload`) is a public sideload key. For a build you give to someone else, sign with your own key via `scripts/resign-apk.sh` or by replacing `signingConfigs.sideload`. Say so in the pull request, and do not commit a private keystore password that you still consider secret.
+The release keystore is not in git. `*.jks`, `*.keystore`, `*.p12`, and `keystore/` are ignored. Sign with `VOXAI_KEYSTORE_PATH`, `VOXAI_KEYSTORE_PASSWORD`, `VOXAI_KEY_ALIAS`, and `VOXAI_KEY_PASSWORD`. When those variables are unset, `assembleRelease` produces an unsigned APK and debug builds use the Android debug key, so `./gradlew test verifyNoForbiddenPermissions` does not need a secret.
+
+`scripts/resign-apk.sh` reads the same variables and passes them to `apksigner` through `env:` so the values are not command arguments. Every Obtainium release must use the certificate SHA-256 `77:CE:E5:62:2E:DF:A5:7E:9D:88:1B:2C:05:81:FF:F2:AD:56:66:32:3C:2C:B1:A1:FC:7B:54:F0:7C:EA:72:46`. Do not commit a keystore or a signing password.
