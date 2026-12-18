@@ -128,14 +128,17 @@ Use **Local models** (`VoxModels`) and the system file picker (`ACTION_OPEN_DOCU
 | --- | --- | --- |
 | Sico-GUI weights | GGUF, Q4_K_M | `models/sico-gui.gguf` |
 | Sico-GUI mmproj | f16 GGUF for the Qwen3.5 vision projector | `models/sico-gui.mmproj` |
-| Fluid encoder | Fluid Speech Pro int8 ONNX | `models/fluid/encoder.onnx` |
-| Fluid decoder | Fluid Speech Pro int8 ONNX | `models/fluid/decoder.onnx` |
-| Fluid joiner | Fluid Speech Pro int8 ONNX | `models/fluid/joiner.onnx` |
-| Fluid tokens | token list | `models/fluid/tokens.txt` |
+| Fluid encoder | `encoder-model.int8.onnx` | `models/fluid/encoder.onnx` |
+| Fluid encoder weights | `encoder-model.int8.onnx.data` | `models/fluid/encoder-model.int8.onnx.data` |
+| Fluid decoder | `decoder.int8.onnx` | `models/fluid/decoder.onnx` |
+| Fluid decoder weights | `decoder.int8.onnx.data` | `models/fluid/decoder.int8.onnx.data` |
+| Fluid joiner | `joiner.int8.onnx` | `models/fluid/joiner.onnx` |
+| Fluid joiner weights | `joiner.int8.onnx.data` | `models/fluid/joiner.int8.onnx.data` |
+| Fluid tokens | `vocab.txt` or `tokens.txt` | `models/fluid/tokens.txt` |
 
 Silero VAD is already in `app/src/main/assets/silero_vad.onnx`. You do not import it.
 
-Both Sico files are required before a screenshot is sent to the model. All four Fluid files are required before sherpa-onnx takes the microphone. Import can be skipped. Fast-path commands, the accessibility tree, and Android speech work without these files.
+Both Sico files are required before a screenshot is sent to the model. All seven Fluid files are required before sherpa-onnx takes the microphone. The three `.onnx.data` files must keep those names. The graphs look for them in the same folder. Import can be skipped. Fast-path commands, the accessibility tree, and Android speech work without these files.
 
 Paste a SHA-256 in the optional field before import if you want the copy rejected unless it matches. After a successful copy, the hash is stored in a sibling `*.sha256` file. On the next check, a mismatch deletes the model. GGUF files must start with a valid GGUF header (magic `GGUF`, version 1 through 6).
 

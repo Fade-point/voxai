@@ -55,6 +55,8 @@ import com.voxai.local.vision.ScreenshotRgb
 import com.voxai.local.voice.FluidFiles
 import com.voxai.local.voice.FluidSpeechPipeline
 import com.voxai.local.voice.SpeechController
+import java.io.File
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -257,6 +259,69 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /**
+     * Install [staged] into [kind] and run the same reload as [importModel].
+     * [expectedSha256] is required. A mismatch leaves the previous file in place.
+     */
+    fun commitModel(kind: ModelKind, staged: File, expectedSha256: String) {
+        scope.launch {
+            state.update { it.copy(importing = true, status = "Importing model…") }
+            val result = withContext(Dispatchers.IO) { models.commit(kind, staged, expectedSha256) }
+            finishInstall(result)
+        }
+    }
+
+    /**
+     * Install [input] into [kind] and run the same reload as [importModel].
+     * Takes ownership of [input] and closes it. [expectedSha256] is required.
+     */
+    fun commitModel(kind: ModelKind, input: InputStream, expectedSha256: String) {
+        scope.launch {
+            state.update { it.copy(importing = true, status = "Importing model…") }
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    models.commit(kind, input, expectedSha256)
+                } finally {
+                    try {
+                        input.close()
+                    } catch (_: Exception) {
+                        // Already closed.
+                    }
+                }
+            }
+            finishInstall(result)
+        }
+    }
+
+    /**
+     * Re-read the slots and publish Sico / Fluid readiness.
+     * Use this after a batch of [ModelRepository.commit] calls.
+     */
+    fun refreshModels() {
+        scope.launch {
+            modelsChecked = true
+            val snap = withContext(Dispatchers.IO) { models.snapshot() }
+            publishHardware(nativeRuntime.prepare(plan), snap)
+        }
+    }
+
+    private fun finishInstall(result: ImportResult) {
+        modelsChecked = true
+        val snap = models.snapshot()
+        val nativeStatus = nativeRuntime.prepare(plan)
+        state.update {
+            it.copy(
+                importing = false,
+                modelsRevision = it.modelsRevision + 1,
+                status = when (result) {
+                    is ImportResult.Stored -> "Model stored."
+                    is ImportResult.Failed -> result.message
+                },
+            )
+        }
+        publishHardware(nativeStatus, snap)
+    }
+
     /** Delete one model slot and refresh the status lines. */
     fun deleteModel(kind: ModelKind) {
         scope.launch(Dispatchers.IO) {
@@ -297,7 +362,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
-    /** Fluid paths when sherpa is present and all four files are trusted. */
+    /** Fluid paths when sherpa is present and all seven Fluid files are trusted. */
     override fun fluidFiles(): FluidFiles? {
         if (!fluid.nativeLoaded) return null
         val snap = models.snapshot()
