@@ -1,5 +1,6 @@
 package com.voxai.local.core.tree
 
+/** Screen rectangle in pixels. [contains] uses a half-open range on the right and bottom. */
 data class RectI(
     val left: Int,
     val top: Int,
@@ -12,9 +13,16 @@ data class RectI(
     val centerY: Int get() = top + height / 2
     val area: Int get() = width * height
 
+    /** True when the point is inside, excluding the right and bottom edges. */
     fun contains(x: Int, y: Int): Boolean = x in left until right && y in top until bottom
 }
 
+/**
+ * Snapshot of one accessibility node.
+ *
+ * Password nodes are stored with empty [text] and [contentDescription]. [label]
+ * prefers text, then the content description, then the view-id tail.
+ */
 data class UiNode(
     val text: String = "",
     val contentDescription: String = "",

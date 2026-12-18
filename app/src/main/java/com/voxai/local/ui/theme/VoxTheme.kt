@@ -32,6 +32,7 @@ private val VoxType = Typography(
     labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
 )
 
+/** Material 3 dynamic color, with the rounded shapes and type scale used by the home screen. */
 @Composable
 fun VoxTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current

@@ -16,6 +16,13 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import com.voxai.local.util.SafeLog
 
+/**
+ * Offline Fluid Speech Pro capture.
+ *
+ * Silero VAD (`silero_vad.onnx` in assets) segments 16 kHz mono PCM.
+ * A NeMo transducer (`nemo_transducer`, greedy, CPU, two threads) transcribes
+ * each segment. Callbacks are posted to the main looper. The pump thread is `vox-fluid`.
+ */
 class FluidAsr(context: Context) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -28,6 +35,7 @@ class FluidAsr(context: Context) {
     @Volatile
     private var running = false
 
+    /** Open the microphone and load [files] if the path set changed. False when audio or the models fail. */
     fun start(files: FluidFiles, listener: SpeechController.Listener): Boolean {
         if (!ensure(files)) return false
         if (running) return true
@@ -66,6 +74,7 @@ class FluidAsr(context: Context) {
         return true
     }
 
+    /** Stop the pump and release `AudioRecord`. Models stay loaded. */
     fun pause() {
         running = false
         val worker = thread
@@ -83,6 +92,7 @@ class FluidAsr(context: Context) {
         }
     }
 
+    /** [pause] plus release of the recognizer and VAD. */
     fun release() {
         pause()
         releaseModels()

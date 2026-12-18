@@ -1,5 +1,10 @@
 package com.voxai.local.core.vision
 
+/**
+ * One validated tool.
+ *
+ * Coordinates are normalized integers from 0 to 1000. Absent coordinates stay null.
+ */
 data class ToolCall(
     val name: String,
     val x: Int? = null,
@@ -9,11 +14,18 @@ data class ToolCall(
     val target: String? = null,
 )
 
+/** Parser result. [Rejected] is never executed. */
 sealed class ToolParse {
     data class Ok(val call: ToolCall) : ToolParse()
     data class Rejected(val reason: String) : ToolParse()
 }
 
+/**
+ * Accepts exactly one `<tool_call>` object with keys `name` and `arguments`.
+ *
+ * Unknown tools, extra fields, nested tags, and coordinates outside 0..1000 are rejected.
+ * The model is not asked to retry inside this function.
+ */
 object ToolCallParser {
     private val openTag = Regex("<tool_call>", RegexOption.IGNORE_CASE)
     private val closeTag = Regex("</tool_call>", RegexOption.IGNORE_CASE)
@@ -21,6 +33,7 @@ object ToolCallParser {
     private val directions = setOf("up", "down", "left", "right")
     private val targets = setOf("back", "home", "recents", "notifications")
 
+    /** Parse [modelOutput]. Anything other than one well-formed tool call is [ToolParse.Rejected]. */
     fun parse(modelOutput: String): ToolParse {
         val opens = openTag.findAll(modelOutput).count()
         val closes = closeTag.findAll(modelOutput).count()

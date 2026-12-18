@@ -66,10 +66,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Session, routing, and execution for the process.
+ *
+ * Owned by [com.voxai.local.VoxApp]. The activity and the Quick Settings tile
+ * call in. The accessibility service publishes itself as [bridge]. Commands
+ * go through [com.voxai.local.core.planner.CommandPlanner] before any tap.
+ * Stop increments [sessionEpoch] so a late screenshot cannot still act.
+ */
 class VoxRuntime(private val app: Context) : SpeechController.Listener {
+    /** UI state for the activity and the pill. Updated on the main dispatcher. */
     val state = MutableStateFlow(VoxUiState())
+    /** App-private model files. Import and verify go through this repository. */
     val models = ModelRepository(app)
 
+    /** Connected accessibility service, or null when it is off. */
     @Volatile var bridge: A11yBridge? = null
 
     private val safety = SafetyGuard()
@@ -108,8 +119,10 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** Current model rows for the models screen. */
     fun snapshot(): ModelSnapshot = models.snapshot()
 
+    /** Re-read microphone, notification, overlay, and accessibility grants. */
     fun refreshSignals() {
         val mic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val notifications = ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -123,10 +136,12 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** Update the home-screen accessibility line when the service connects or leaves. */
     fun onAccessibilityChanged(connected: Boolean) {
         state.update { it.copy(accessibilityOn = connected) }
     }
 
+    /** Start the microphone foreground service, or ask for the permission first. */
     fun startListening() {
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             state.update { it.copy(status = "Allow the microphone to listen.") }
@@ -136,6 +151,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         ContextCompat.startForegroundService(app, intent)
     }
 
+    /** Called by the session service once it is in the foreground. */
     fun onSessionReady(host: SessionHost, controller: SpeechController) {
         nativeRuntime.clearStop()
         session = host
@@ -145,6 +161,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         SafeLog.code("session.listen")
     }
 
+    /** Clear the session pointer when this host is the one we started. */
     fun onSessionDestroyed(host: SessionHost) {
         if (session === host) {
             session = null
@@ -153,6 +170,10 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /**
+     * End the session, cancel a countdown, and invalidate in-flight vision.
+     * Safe to call from the pill, the notification, the tile, or an abort phrase.
+     */
     fun stopListening() {
         sessionEpoch.incrementAndGet()
         nativeRuntime.requestStop()
@@ -178,6 +199,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         SafeLog.code("session.stop")
     }
 
+    /** Abort an armed countdown or an in-flight action. Ignored for 700 ms after our own gesture. */
     fun onUserTouch() {
         if (SystemClock.elapsedRealtime() < ignoreTouchUntil) return
         if (confirmState.phase != ConfirmState.Phase.ARMED && !executing) return
@@ -189,16 +211,19 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         SafeLog.code("abort.touch")
     }
 
+    /** Mark the next 700 ms of touches as ours so a tap we dispatched does not count as Stop. */
     fun noteSyntheticGesture() {
         ignoreTouchUntil = SystemClock.elapsedRealtime() + 700
     }
 
+    /** Drop vision step history and the native KV cache. */
     fun onLowMemory() {
         vision.reset()
         nativeRuntime.resetCache()
         SafeLog.code("trim.memory")
     }
 
+    /** Copy [uri] on a background dispatcher, then refresh the hardware lines. */
     fun importModel(uri: Uri, kind: ModelKind, expected: String) {
         scope.launch {
             state.update { it.copy(importing = true, status = "Importing model…") }
@@ -220,6 +245,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** Delete one model slot and refresh the status lines. */
     fun deleteModel(kind: ModelKind) {
         scope.launch(Dispatchers.IO) {
             models.delete(kind)
@@ -231,6 +257,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** Partial speech. An abort phrase stops the session before it is shown as a command. */
     override fun onPartial(text: String) {
         if (KillSwitch.isAbort(text)) {
             stopListening()
@@ -239,6 +266,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         state.update { it.copy(partial = text) }
     }
 
+    /** Finished utterance. Stored as the transcript and submitted to the planner. */
     override fun onFinal(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -246,6 +274,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         submitUtterance(clean)
     }
 
+    /** Recognizer error. Only a missing microphone permission changes the status line. */
     override fun onErrorCode(code: Int) {
         SafeLog.code("stt.$code")
         if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
@@ -253,6 +282,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** Fluid paths when sherpa is present and all four files are trusted. */
     override fun fluidFiles(): FluidFiles? {
         if (!fluid.nativeLoaded) return null
         val snap = models.snapshot()
@@ -260,10 +290,15 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         return models.fluidPaths()
     }
 
+    /** Surface a Fluid startup failure on the status line. */
     override fun onEngineNotice(text: String) {
         state.update { it.copy(status = text) }
     }
 
+    /**
+     * Plan and run [text].
+     * Used for typed commands and for final speech. Stop and "go" are handled here.
+     */
     fun submitUtterance(text: String) {
         nativeRuntime.clearStop()
         val heard = SystemClock.elapsedRealtime()

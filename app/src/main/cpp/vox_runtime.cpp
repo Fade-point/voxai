@@ -1,3 +1,25 @@
+/**
+ * @file vox_runtime.cpp
+ * @brief JNI bridge from NativeLlamaRuntime to llama.cpp and mtmd.
+ *
+ * One process-wide Engine is guarded by g_mu. Generation is greedy, stops at
+ * the tool-call close tag or an end-of-generation token, and keeps two KV
+ * sequences so a repeated screenshot re-evaluates only the new user turn.
+ *
+ * OpenCL is selected when a GPU device registers. The ICD loader is pointed at
+ * the first readable vendor library under the vendor or system lib64 paths.
+ * If the two-sequence context fails to allocate, the runtime falls back to one
+ * CPU sequence. Hexagon is compiled out (VOX_HEXAGON_BUILT is 0).
+ *
+ * JNI strings and the RGB buffer are copied before generate() runs under the
+ * lock. Callers must pass tightly packed RGB24, at most 64 MiB.
+ * nativeRequestStop is lock-free. The sampler loop and the llama abort
+ * callback both observe it.
+ *
+ * Error strings returned to Java start with "vox-error:" and are mapped in
+ * VoxRuntime. They are status codes, not model text.
+ */
+
 #include <jni.h>
 
 #include "llama.h"
@@ -15,11 +37,13 @@
 
 namespace {
 
+/** KV sequences. A warm hit requires both hashes and a non-zero prefix end. */
 constexpr int kSlots = 2;
 constexpr int kBatch = 512;
 constexpr int kMaxNew = 384;
 constexpr int kTextHeadroom = 768;
 
+/** One cached system-prompt plus screenshot prefix. */
 struct Slot {
     std::string system_hash;
     std::string image_hash;
@@ -28,6 +52,10 @@ struct Slot {
     std::uint64_t stamp = 0;
 };
 
+/**
+ * Loaded model, context, vision projector, and greedy sampler.
+ * Mutated only while g_mu is held, except the stop flag which is atomic.
+ */
 struct Engine {
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
@@ -44,9 +72,11 @@ struct Engine {
     std::uint64_t tick = 0;
 };
 
+/** Serializes load, unload, configure, cache reset, and generate. */
 std::mutex g_mu;
 Engine g;
 std::once_flag g_backend_once;
+/** Non-zero asks generate to return vox-error:stopped. Written without g_mu. */
 std::atomic<int> g_stop{0};
 int g_opencl_device = 0;
 int g_hexagon_device = 0;
@@ -61,6 +91,10 @@ bool readable(const char* path) {
     return path != nullptr && path[0] != '\0' && access(path, R_OK) == 0;
 }
 
+/**
+ * Point the static ICD loader at a vendor OpenCL library when one is readable.
+ * The shared object does not link that vendor library directly.
+ */
 void point_opencl_loader() {
     const char* paths[] = {
         "/vendor/lib64/libOpenCL.so",
@@ -106,6 +140,7 @@ void scan_devices() {
     }
 }
 
+/** Initialize llama and scan devices once. Vendor logs are discarded. */
 void ensure_backend() {
     std::call_once(g_backend_once, [] {
         point_opencl_loader();
@@ -126,6 +161,10 @@ std::string copy_string(JNIEnv* env, jstring value) {
     return copy;
 }
 
+/**
+ * Check the GGUF magic and a version in 1..6.
+ * @return 0 ok, 1 unreadable, 2 bad header, 3 unsupported version.
+ */
 int validate_gguf(const char* path) {
     if (path == nullptr) return 1;
     FILE* file = std::fopen(path, "rb");
@@ -148,6 +187,7 @@ void clear_slots() {
     g.tick = 0;
 }
 
+/** Free sampler, vision, context, then model. Clears both KV slots. */
 void unload() {
     if (g.sampler != nullptr) {
         llama_sampler_free(g.sampler);
@@ -187,6 +227,11 @@ llama_context* make_context(llama_model* model, int context, int n_seq, int thre
     return llama_init_from_model(model, params);
 }
 
+/**
+ * Load weights and the mmproj.
+ * Tries a 2-sequence GPU context first, then one CPU sequence.
+ * @return nullptr on success, or a vox-error code the caller returns to Java.
+ */
 const char* load_model() {
     if (g.gguf.empty() || g.mmproj.empty()) return "vox-error:no-model";
     if (validate_gguf(g.gguf.c_str()) != 0 || validate_gguf(g.mmproj.c_str()) != 0) return "vox-error:load";
@@ -307,6 +352,10 @@ int eval_chunks(
     return rc;
 }
 
+/**
+ * Greedy decode. Stops on end-of-generation, the tool-call close tag,
+ * 6000 characters, kMaxNew tokens, or the stop flag.
+ */
 std::string sample_tokens(llama_pos pos, llama_seq_id seq) {
     const llama_vocab* vocab = llama_model_get_vocab(g.model);
     llama_sampler_reset(g.sampler);
@@ -344,6 +393,10 @@ std::string sample_tokens(llama_pos pos, llama_seq_id seq) {
     return out;
 }
 
+/**
+ * Choose a KV sequence. Warm when the hashes match an occupied slot.
+ * Otherwise the first empty slot, or the oldest stamp. Does not write the slot.
+ */
 int pick_slot(const std::string& system_hash, const std::string& image_hash, bool* warm) {
     const int limit = g.n_seq >= 2 ? kSlots : 1;
     int hit = -1;
@@ -376,6 +429,11 @@ int pick_slot(const std::string& system_hash, const std::string& image_hash, boo
     return chosen;
 }
 
+/**
+ * Evaluate the screenshot prefix when cold, then the user turn.
+ * A warm slot drops tokens after prefix_end and does not re-read the image.
+ * The user string has the media marker removed so it cannot add another image.
+ */
 std::string generate(
     const std::string& system,
     const std::string& user,
@@ -443,6 +501,12 @@ jstring result_string(JNIEnv* env, const std::string& value) {
 
 }  // namespace
 
+/**
+ * Probe linked backends.
+ * Returns three ints: llama linked (always 1 in this file), Hexagon device
+ * (forced to 0 because VOX_HEXAGON_BUILT is 0), OpenCL device.
+ * Backend init runs once. Device flags are read without g_mu after that.
+ */
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeProbe(JNIEnv* env, jobject) {
     ensure_backend();
@@ -461,6 +525,7 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeProbe(JNIEnv* env, jobject)
     return out;
 }
 
+/** Copy the path, then return the validate_gguf code. Empty path is 1. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeValidateGguf(JNIEnv* env, jobject, jstring path) {
     const std::string copy = copy_string(env, path);
@@ -468,6 +533,11 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeValidateGguf(JNIEnv* env, j
     return validate_gguf(copy.c_str());
 }
 
+/**
+ * Store the resource plan. Reloads the model when threads or context change
+ * under an already loaded engine. Non-positive inputs fall back to 4 / 3072 / 3584.
+ * Holds g_mu.
+ */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeConfigure(
     JNIEnv*,
@@ -488,6 +558,10 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeConfigure(
     return 0;
 }
 
+/**
+ * Peek at pick_slot. Returns {slot, warm}. Does not fill a cold slot.
+ * Generate owns the live cache. Holds g_mu only around the pick.
+ */
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeCacheResolve(
     JNIEnv* env,
@@ -511,6 +585,7 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeCacheResolve(
     return out;
 }
 
+/** Clear llama KV memory and both slot records. Holds g_mu. */
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeResetCache(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(g_mu);
@@ -520,11 +595,16 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeResetCache(JNIEnv*, jobject
     clear_slots();
 }
 
+/** Reserved status. Always 0. Java treats 0 plus a probe value of 1 as linked. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeStatus(JNIEnv*, jobject) {
     return 0;
 }
 
+/**
+ * Replace model paths. A change unloads the engine so the next generate
+ * cannot keep using the previous weights. Holds g_mu.
+ */
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeSetModels(JNIEnv* env, jobject, jstring gguf, jstring mmproj) {
     const std::string weights = copy_string(env, gguf);
@@ -537,16 +617,23 @@ Java_com_voxai_local_vision_NativeLlamaRuntime_nativeSetModels(JNIEnv* env, jobj
     }
 }
 
+/** Set the stop flag. Does not take g_mu, so it can interrupt generate. */
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeRequestStop(JNIEnv*, jobject) {
     g_stop.store(1, std::memory_order_relaxed);
 }
 
+/** Clear the stop flag before a new command. Does not take g_mu. */
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeClearStop(JNIEnv*, jobject) {
     g_stop.store(0, std::memory_order_relaxed);
 }
 
+/**
+ * Copy the RGB buffer and the strings, then generate under g_mu.
+ * Rejects a null buffer, a non-positive size, a length other than width*height*3,
+ * and anything over 64 MiB. Exceptions become vox-error:decode.
+ */
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_voxai_local_vision_NativeLlamaRuntime_nativeGenerate(
     JNIEnv* env,

@@ -1,5 +1,11 @@
 package com.voxai.local.ui
 
+/**
+ * Snapshot rendered by the home screen and the overlay pill.
+ *
+ * [partial] is live speech. [transcript] is the last finished utterance.
+ * [confirming] is the five-second wait. [flashToken] increments to request a red flash.
+ */
 data class VoxUiState(
     val listening: Boolean = false,
     val partial: String = "",

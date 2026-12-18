@@ -60,6 +60,7 @@ import com.voxai.local.core.fold.Posture
 import com.voxai.local.core.model.ModelKind
 import com.voxai.local.data.ModelSnapshot
 
+/** Callbacks from the home screen into [com.voxai.local.MainActivity]. */
 data class HomeActions(
     val onToggleListen: () -> Unit,
     val onSubmit: (String) -> Unit,
@@ -72,6 +73,12 @@ data class HomeActions(
     val onResetGuide: () -> Unit,
 )
 
+/**
+ * Fold decision for this window.
+ *
+ * [tick] changes on configuration so a fold recomputes width and the hinge
+ * without recreating the activity. The rules themselves are [com.voxai.local.core.fold.FoldLayout].
+ */
 @Composable
 fun rememberFoldDecision(tick: Int): FoldDecision {
     val activity = LocalContext.current as Activity
@@ -94,12 +101,17 @@ fun rememberFoldDecision(tick: Int): FoldDecision {
     return FoldLayout.decide(config.screenWidthDp, config.screenHeightDp, hinge)
 }
 
+/** One-line posture label under the title. */
 fun FoldDecision.describe(): String = when (paneMode) {
     PaneMode.SINGLE -> "Cover · single column"
     PaneMode.TWO_PANE -> if (posture == Posture.BOOK) "Book · two panes" else "Unfolded · two panes"
     PaneMode.TABLETOP -> "Tabletop · split"
 }
 
+/**
+ * Home screen. One column on the cover, two panes unfolded or in book posture,
+ * and a vertical split in tabletop posture.
+ */
 @Composable
 fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
     val scheme = MaterialTheme.colorScheme
@@ -362,6 +374,7 @@ private val guide = listOf(
     ),
 )
 
+/** Eight-step setup guide. Restricted settings, accessibility, overlay, and the microphone are opened from here. */
 @Composable
 fun VoxOnboarding(
     step: Int,
@@ -419,6 +432,12 @@ fun VoxOnboarding(
     }
 }
 
+/**
+ * Import and delete the six local model slots.
+ *
+ * [onImport] receives the optional expected SHA-256 from the text field. The
+ * field is not cleared between rows, so one hash applies to the next import.
+ */
 @Composable
 fun VoxModels(
     snapshot: ModelSnapshot,
@@ -480,6 +499,7 @@ fun VoxModels(
     }
 }
 
+/** One line combining the model, runtime, and speech status for the models screen. */
 @Composable
 fun rememberModelNote(state: VoxUiState): String {
     return remember(state.modelLine, state.inferenceLine, state.sttLine) {

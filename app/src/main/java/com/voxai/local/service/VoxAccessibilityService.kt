@@ -31,6 +31,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Accessibility bridge, pill host, and screenshot source.
+ *
+ * Connects itself as [com.voxai.local.runtime.VoxRuntime.bridge] and clears that
+ * pointer on unbind. Tree walks stop at 400 nodes or depth 30. Password text is
+ * not copied. Screenshots that fail with the secure-window error are a hard block.
+ */
 class VoxAccessibilityService : AccessibilityService(), A11yBridge {
     private val runtime by lazy { (application as VoxApp).runtime }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

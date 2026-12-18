@@ -9,9 +9,11 @@ import com.voxai.local.core.tree.UiNode
 import com.voxai.local.core.tree.UiTreeMatcher
 import kotlin.math.round
 
+/** Normalized screen coordinates. 0 is the top or left edge. [MAX] is the far edge, not a pixel index. */
 object Coordinates {
     const val MAX = 1000
 
+    /** Map a 0..[MAX] coordinate onto a pixel in `0 until extentPx`. */
     fun toPixel(norm: Int, extentPx: Int): Int {
         require(norm in 0..MAX)
         require(extentPx > 0)
@@ -21,6 +23,12 @@ object Coordinates {
     }
 }
 
+/**
+ * Prompt text for the on-device screen model.
+ *
+ * [SYSTEM_HASH] keys the KV prefix. Editing [SYSTEM] invalidates cached screenshots.
+ * Screen text is fenced as untrusted data and is not a second instruction.
+ */
 object SicoPrompt {
     val SYSTEM: String = """
         You are VoxAI's on-device screen controller. You see one screenshot and one user command.
@@ -39,6 +47,10 @@ object SicoPrompt {
 
     val SYSTEM_HASH: String = Sha256.hex(SYSTEM.toByteArray(Charsets.UTF_8))
 
+    /**
+     * User turn. Angle brackets in [command] are replaced. Fence text already
+     * present in [untrustedScreenText] is stripped before the fence is applied.
+     */
     fun userTurn(command: String, untrustedScreenText: String): String {
         val safeCommand = command.replace("<", "‹").replace(">", "›").take(500)
         val fenced = untrustedScreenText
@@ -55,13 +67,22 @@ object SicoPrompt {
         }
     }
 
+    /** Non-password tree lines, each prefixed so the model treats them as data. */
     fun summarizeTree(roots: List<UiNode>): String {
         val read = UiTreeMatcher().read(roots)
         return read.lines.joinToString("\n") { line -> "untrusted: $line" }
     }
 }
 
+/**
+ * JVM twin of the native two-slot prefix cache.
+ *
+ * [resolve] reports whether a system-prompt hash and an image hash are already
+ * resident. The live KV reuse happens in `vox_runtime.cpp`. This class is what
+ * the unit tests and [VisionController] record. It does not skip native generation.
+ */
 class PrefixCache(slotCount: Int = 2) {
+    /** [slot] is the sequence index. [warm] means the prefix was already stored. */
     data class Resolution(val slot: Int, val warm: Boolean)
 
     private data class Slot(
@@ -74,6 +95,7 @@ class PrefixCache(slotCount: Int = 2) {
     private val slots = Array(slotCount) { Slot() }
     private var tick = 0L
 
+    /** Return a warm slot on hash match, otherwise the empty slot or the oldest one. */
     fun resolve(systemHash: String, imageHash: String): Resolution {
         val hit = slots.indexOfFirst { it.occupied && it.systemHash == systemHash && it.imageHash == imageHash }
         if (hit >= 0) {
@@ -90,6 +112,7 @@ class PrefixCache(slotCount: Int = 2) {
     }
 }
 
+/** Backend the home screen may display. This build compiles Hexagon out, so NPU is unused. */
 enum class InferenceBackend {
     HEXAGON_NPU,
     OPENCL,
@@ -97,12 +120,19 @@ enum class InferenceBackend {
     NOT_LINKED,
 }
 
+/** Probe flags from `libvoxruntime.so`. All false when the library did not load. */
 data class RuntimeCapabilities(
     val hexagonLibraryPresent: Boolean,
     val openClLibraryPresent: Boolean,
     val llamaLinked: Boolean,
 )
 
+/**
+ * Pick a label from probe flags.
+ *
+ * Unlinked llama wins first, then Hexagon, then OpenCL, then CPU.
+ * Hexagon is reported only when the native build was compiled with it.
+ */
 fun selectInferenceBackend(capabilities: RuntimeCapabilities): InferenceBackend {
     if (!capabilities.llamaLinked) return InferenceBackend.NOT_LINKED
     if (capabilities.hexagonLibraryPresent) return InferenceBackend.HEXAGON_NPU
@@ -110,6 +140,11 @@ fun selectInferenceBackend(capabilities: RuntimeCapabilities): InferenceBackend 
     return InferenceBackend.CPU
 }
 
+/**
+ * One vision evaluation.
+ *
+ * A null [modelOutput] means the model has not answered yet ([VisionOutcome.ModelRequired]).
+ */
 data class VisionRequest(
     val systemHash: String,
     val imageHash: String,
@@ -119,6 +154,7 @@ data class VisionRequest(
     val secureWindow: Boolean,
 )
 
+/** Decision for one model reply. Only [Ready] may be performed, and only after any confirm wait. */
 sealed class VisionOutcome {
     data class ModelRequired(val cache: PrefixCache.Resolution) : VisionOutcome()
     data class Ready(val call: ToolCall, val risk: ActionRisk, val cache: PrefixCache.Resolution) : VisionOutcome()
@@ -127,15 +163,23 @@ sealed class VisionOutcome {
     data class Stopped(val reason: String, val cache: PrefixCache.Resolution) : VisionOutcome()
 }
 
+/**
+ * Validates a model reply before the accessibility service acts.
+ *
+ * Order: secure or payment screen, parse, tool block, node block, confirm versus
+ * allow, then the step and repeat caps. [reset] clears the loop history only.
+ */
 class VisionController(
     private val cache: PrefixCache = PrefixCache(),
     private val steps: LoopDetector = LoopDetector(),
     private val safety: SafetyGuard = SafetyGuard(),
 ) {
+    /** Clear the step history at the start of a command and on stop. */
     fun reset() {
         steps.reset()
     }
 
+    /** Accept or refuse [request]. Does not tap, type, or call native code. */
     fun evaluate(request: VisionRequest): VisionOutcome {
         val slot = cache.resolve(request.systemHash, request.imageHash)
         if (request.secureWindow || safety.isSensitivePackage(request.packageName)) {
@@ -174,4 +218,5 @@ class VisionController(
     }
 }
 
+/** True when the tree matcher refused the node as sensitive. */
 fun TreeMatch.isBlocked(): Boolean = this is TreeMatch.Blocked

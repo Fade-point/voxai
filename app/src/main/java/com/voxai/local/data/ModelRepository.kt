@@ -10,6 +10,7 @@ import com.voxai.local.core.model.SicoSet
 import java.io.File
 import java.io.FileInputStream
 
+/** One row on the Local models screen. [trusted] means the sidecar SHA-256 matched the bytes. */
 data class ModelRow(
     val kind: ModelKind,
     val title: String,
@@ -19,27 +20,41 @@ data class ModelRow(
     val trusted: Boolean,
 )
 
+/** Point-in-time view of the Sico and Fluid sets plus the six UI rows. */
 data class ModelSnapshot(
     val sico: SicoSet,
     val fluid: FluidSet,
     val rows: List<ModelRow>,
 )
 
+/** Copy result. [Failed.message] is safe to show. It does not include file contents. */
 sealed class ImportResult {
     data class Stored(val sha256: String, val bytes: Long) : ImportResult()
     data class Failed(val message: String) : ImportResult()
 }
 
+/**
+ * Copies model files into `filesDir/models` and checks them.
+ *
+ * The copy lands in a `.partial` file first. A bad GGUF header, a tiny file,
+ * or an optional SHA-256 mismatch deletes that partial and keeps the previous
+ * file. [verifyOrDelete] drops a stored file whose sidecar hash no longer matches.
+ */
 class ModelRepository(private val context: Context) {
     private val root = File(context.filesDir, "models")
     private val trusted = mutableSetOf<ModelKind>()
     private val lock = Any()
 
+    /** Delete leftover `.partial` files from an interrupted import. */
     fun sweepPartials() {
         if (!root.exists()) return
         root.walkTopDown().filter { it.isFile && it.name.endsWith(".partial") }.forEach { it.delete() }
     }
 
+    /**
+     * Copy [uri] into the slot for [kind].
+     * [expected] is optional. When set, it must be 64 hex characters and must match the bytes.
+     */
     fun import(uri: Uri, kind: ModelKind, expected: String?): ImportResult {
         if (kind == ModelKind.UNKNOWN) return ImportResult.Failed("Choose a model slot first.")
         val cleanExpected = expected?.trim()?.lowercase().orEmpty()
@@ -86,12 +101,14 @@ class ModelRepository(private val context: Context) {
         }
     }
 
+    /** Remove the model file and its sidecar hash. */
     fun delete(kind: ModelKind) {
         fileFor(kind).delete()
         sidecar(kind).delete()
         synchronized(lock) { trusted -= kind }
     }
 
+    /** Recompute each sidecar hash. Delete the file when it does not match. */
     fun verifyOrDelete() {
         synchronized(lock) { trusted.clear() }
         storedKinds().forEach { kind ->
@@ -112,6 +129,7 @@ class ModelRepository(private val context: Context) {
         }
     }
 
+    /** Current rows. Call after import, delete, or [verifyOrDelete]. */
     fun snapshot(): ModelSnapshot {
         val rows = listOf(
             row(ModelKind.SICO_GGUF, "Sico-GUI weights"),
@@ -148,10 +166,12 @@ class ModelRepository(private val context: Context) {
         return ModelRow(kind, title, present, if (present) file.length() else 0L, sha, trustedKind && present)
     }
 
+    /** Absolute paths of the weights file and the mmproj, whether or not they exist yet. */
     fun sicoPaths(): Pair<String, String> {
         return fileFor(ModelKind.SICO_GGUF).absolutePath to fileFor(ModelKind.SICO_MMPROJ).absolutePath
     }
 
+    /** Absolute paths of the four Fluid files. */
     fun fluidPaths(): com.voxai.local.voice.FluidFiles {
         return com.voxai.local.voice.FluidFiles(
             encoder = fileFor(ModelKind.FLUID_ENCODER).absolutePath,

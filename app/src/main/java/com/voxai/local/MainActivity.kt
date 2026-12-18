@@ -31,6 +31,14 @@ import com.voxai.local.ui.rememberFoldDecision
 import com.voxai.local.ui.rememberModelNote
 import com.voxai.local.ui.theme.VoxTheme
 
+/**
+ * Setup, home, and model screens.
+ *
+ * Fold changes are listed in `configChanges`, so this activity is not recreated
+ * when the phone folds. [onConfigurationChanged] bumps a tick that recomputes
+ * the pane mode. Listening is started on [com.voxai.local.runtime.VoxRuntime],
+ * not stored in this activity.
+ */
 class MainActivity : ComponentActivity() {
     private val runtime by lazy { (application as VoxApp).runtime }
     private val store by lazy { OnboardingStore(this) }

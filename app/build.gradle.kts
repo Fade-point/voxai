@@ -1,9 +1,33 @@
 import org.gradle.api.GradleException
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+// version.properties is the only place the shipped version is defined.
+val versionProperties = Properties().also { props ->
+    rootProject.file("version.properties").bufferedReader().use { props.load(it) }
+}
+
+fun requiredVersion(key: String): String {
+    val value = versionProperties.getProperty(key)?.trim().orEmpty()
+    if (value.isEmpty()) throw GradleException("version.properties is missing $key")
+    return value
+}
+
+val voxVersionMajor = requiredVersion("VERSION_MAJOR").toInt()
+val voxVersionMinor = requiredVersion("VERSION_MINOR").toInt()
+val voxVersionPatch = requiredVersion("VERSION_PATCH").toInt()
+val voxVersionCode = requiredVersion("VERSION_CODE").toInt()
+val voxVersionName = requiredVersion("VERSION_NAME")
+val voxVersionNameFromParts = "$voxVersionMajor.$voxVersionMinor.$voxVersionPatch"
+if (voxVersionName != voxVersionNameFromParts) {
+    throw GradleException(
+        "VERSION_NAME ($voxVersionName) must match VERSION_MAJOR.VERSION_MINOR.VERSION_PATCH ($voxVersionNameFromParts)",
+    )
 }
 
 android {
@@ -15,8 +39,8 @@ android {
         applicationId = "com.voxai.local"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = voxVersionCode
+        versionName = voxVersionName
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

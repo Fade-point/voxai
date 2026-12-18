@@ -1,5 +1,11 @@
 package com.voxai.local.core.safety
 
+/**
+ * Countdown before an irreversible action.
+ *
+ * [Phase.ARMED] is the five-second wait. [Phase.COMMITTED] means the caller
+ * may run the action. [canExecute] is true only in that phase.
+ */
 data class ConfirmState(
     val phase: Phase = Phase.IDLE,
     val actionLabel: String = "",
@@ -35,16 +41,26 @@ data class ConfirmState(
     }
 }
 
+/** Pill copy for an armed countdown. Seconds round up so the last second still shows 1. */
 object ConfirmationCopy {
+    /** `About to <action> in N... say stop to cancel · say go to go`. */
     fun banner(action: String, remainingMs: Long): String {
         val seconds = ((remainingMs + 999) / 1000).toInt().coerceAtLeast(0)
         return "About to $action in $seconds... say stop to cancel · say go to go"
     }
 }
 
+/**
+ * Pure countdown reducer. The runtime ticks it about every 100 ms.
+ *
+ * [Event.Go], the deadline, and only an [Phase.ARMED] state can commit.
+ * Stop, touch, and the Stop button cancel. Events in other phases are ignored.
+ */
 class ConfirmationMachine {
+    /** Fresh idle state, used when a countdown ends or is cleared. */
     fun idle(): ConfirmState = ConfirmState()
 
+    /** Apply one [event]. Time is passed in; this class does not read a clock. */
     fun reduce(state: ConfirmState, event: Event): ConfirmState = when (event) {
         is Event.Arm -> ConfirmState(
             phase = ConfirmState.Phase.ARMED,
@@ -68,6 +84,7 @@ class ConfirmationMachine {
         }
     }
 
+    /** Inputs to [reduce]. [Arm.totalMs] defaults to [ConfirmState.DEFAULT_MS] (5 seconds). */
     sealed class Event {
         data class Arm(val action: String, val nowMs: Long, val totalMs: Long = ConfirmState.DEFAULT_MS) : Event()
         data class Tick(val nowMs: Long) : Event()

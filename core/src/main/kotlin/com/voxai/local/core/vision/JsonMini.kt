@@ -1,7 +1,9 @@
 package com.voxai.local.core.vision
 
+/** Thrown by [JsonMini] for malformed JSON. Callers turn this into a rejected tool call. */
 class JsonParseException(message: String) : IllegalArgumentException(message)
 
+/** JSON value tree. Numbers keep their source text so integer checks can reject `1.0` and exponents. */
 sealed class JsonValue {
     data class Obj(val fields: List<Pair<String, JsonValue>>) : JsonValue()
     data class Arr(val items: List<JsonValue>) : JsonValue()
@@ -11,6 +13,7 @@ sealed class JsonValue {
     data object Null : JsonValue()
 }
 
+/** Object fields as a map. Duplicate keys throw [JsonParseException] instead of last-wins. */
 fun JsonValue.Obj.uniqueMap(): Map<String, JsonValue> {
     val map = LinkedHashMap<String, JsonValue>()
     for ((key, value) in fields) {
@@ -20,7 +23,13 @@ fun JsonValue.Obj.uniqueMap(): Map<String, JsonValue> {
     return map
 }
 
+/**
+ * Small JSON parser for model tool calls.
+ *
+ * One value, no trailing data, no duplicate keys, no raw control characters in strings.
+ */
 object JsonMini {
+    /** Parse [input] or throw [JsonParseException]. */
     fun parse(input: String): JsonValue = Parser(input).parseDocument()
 
     private class Parser(private val source: String) {

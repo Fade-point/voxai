@@ -26,6 +26,13 @@ import com.voxai.local.ui.VoxUiState
 import kotlin.math.abs
 import kotlin.math.sin
 
+/**
+ * Pill and click-through feedback drawn as accessibility overlays.
+ *
+ * The pill is touchable and starts centered under the status bar. Dragging the
+ * transcript past touch slop pins it. The feedback window is not touchable:
+ * tap ripples and "where is" markers do not steal touches from the app below.
+ */
 class OverlayController(private val service: AccessibilityService) {
     private val windowManager = service.getSystemService(WindowManager::class.java)
     private val pill = PillView(service)
@@ -38,8 +45,10 @@ class OverlayController(private val service: AccessibilityService) {
     private var dragOriginY = 0
     private var downRawX = 0f
     private var downRawY = 0f
+    /** Invoked by the pill Stop button. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
 
+    /** Add the feedback window, then the pill. Safe to call once. */
     fun attach() {
         if (attached) return
         pill.onStop = { onStop?.invoke() }
@@ -50,6 +59,7 @@ class OverlayController(private val service: AccessibilityService) {
         pill.viewTreeObserver.addOnGlobalLayoutListener { centerIfNeeded() }
     }
 
+    /** Remove both windows. */
     fun detach() {
         if (!attached) return
         runCatching { windowManager.removeView(pill) }
@@ -57,6 +67,7 @@ class OverlayController(private val service: AccessibilityService) {
         attached = false
     }
 
+    /** Push listening, transcript, confirm, and answer state into the pill. */
     fun render(state: VoxUiState) {
         if (!attached) return
         pill.render(state)
@@ -65,20 +76,24 @@ class OverlayController(private val service: AccessibilityService) {
         }
     }
 
+    /** Blue fill and white ring at a tap, fading over about half a second. */
     fun showTap(x: Int, y: Int) {
         if (attached) feedback.showTap(x, y)
     }
 
+    /** Red circle and yellow arrow around [bounds] for about four seconds. Does not click. */
     fun annotate(bounds: RectI) {
         if (attached) feedback.annotate(bounds)
     }
 
+    /** Full-screen red flash plus a brief red pill background. */
     fun flash() {
         if (!attached) return
         feedback.flash(feedback.flashToken + 1)
         pill.flash()
     }
 
+    /** Recenter the pill and clear ripples after a fold or rotation. */
     fun onScreenChanged() {
         autoCenter = true
         feedback.clear()

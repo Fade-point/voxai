@@ -1,69 +1,150 @@
 # VoxAI
 
-Local voice control for a Samsung Galaxy Z Fold. The app runs on the phone. It does not declare a network permission, and it does not upload speech, screenshots, or commands.
+VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. The app does not declare a network permission and does not upload audio, pixels, or prompts.
 
-Package: `com.voxai.local`  
-minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.1.0 · `versionCode` 2
 
-## What works after install
+The current release is tagged [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Voice and typed commands use three layers:
+## What it does
 
-1. **Fast path.** Common commands go straight to Android intents and accessibility global actions: open an app, back, home, recents, notifications, quick settings, scroll, next/previous, Google Maps search, Display / Connections / Settings, Clock / World Clock, volume, and brightness.
-2. **Accessibility tree.** Labeled controls are matched on the live `AccessibilityNodeInfo` tree and acted on with `ACTION_CLICK`, `ACTION_SET_TEXT`, or a gesture. The vision model is not started for these.
-3. **Vision.** The service captures the screen with `AccessibilityService.takeScreenshot()` and passes the pixels to llama.cpp's multimodal `mtmd` library inside `libvoxruntime.so`. Imported Sico-GUI-4B GGUF weights and an f16 mmproj are loaded on device. The runtime keeps two KV sequences: the system prompt and the screenshot stay cached, and the next command for the same screen only re-evaluates the new user turn. Generation is greedy and stops at `</tool_call>` or an end-of-generation token. A reply that is not one valid tool call is rejected.
+A spoken or typed command is handled by the first layer that can finish it:
 
-Speech uses Android `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE`, plus `TextToSpeech`, until Fluid Speech Pro is imported. After `encoder.onnx`, `decoder.onnx`, `joiner.onnx`, and `tokens.txt` are stored, sherpa-onnx 2.0.4 runs the NeMo Parakeet TDT transducer offline. A bundled Silero VAD segments the microphone. If those ONNX files are missing, or the recognizer fails to start, Android's offline recognizer is used instead. The two recognizers are not opened at the same time.
+1. **Fast path.** Common commands become Android intents or accessibility global actions: open an app, back, home, recents, notifications, quick settings, scroll, next and previous, Google Maps search, Display / Connections / Settings, Clock / World Clock, volume, and brightness.
+2. **Accessibility tree.** Labeled controls are matched on the live `AccessibilityNodeInfo` tree and acted on with `ACTION_CLICK`, `ACTION_SET_TEXT`, or a gesture. The vision model is not started when this match succeeds.
+3. **Vision.** If the tree cannot carry out the command, `VoxAccessibilityService` captures the screen and `libvoxruntime.so` runs llama.cpp `mtmd` on an imported Sico-GUI-4B GGUF plus an f16 mmproj. The model must answer with exactly one tool call.
 
-Memory planning reads `ActivityManager.MemoryInfo`. At 14 GiB or more the plan is 6 threads, context 4096, and a 5120 MB cap. Below that it is 4 threads, context 3072, and a 3584 MB cap. Both plans keep 2 cache slots.
+Speech uses Fluid Speech Pro through sherpa-onnx 2.0.4 when the four ONNX/token files are imported. Otherwise it uses Android `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE`, plus `TextToSpeech`. The two recognizers are not open at the same time.
 
-## Foldable UI
+## Galaxy Z Fold 8
 
-Jetpack WindowManager reports the hinge. The activity handles `screenSize|smallestScreenSize|screenLayout|orientation`, and the session lives in the application plus a foreground service, so folding does not drop the listener.
+Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smallestScreenSize|screenLayout|orientation` in `configChanges`, and the listening session lives in `VoxApp` plus `VoxSessionService`, so folding does not drop the listener.
 
-- Cover-sized windows (the 5.5" 1248×1972 target is under 600 dp wide) use one column.
-- The unfolded inner screen (7.6" 2448×1848, wider than 840 dp, vertical hinge) uses two panes.
-- A horizontal half-opened hinge uses a tabletop split.
-- A vertical half-opened hinge uses a book layout.
+| Posture | Hardware target | Layout |
+| --- | --- | --- |
+| Cover | 5.5" cover, 1248×1972, under 600 dp wide | `PaneMode.SINGLE`, one column |
+| Unfolded | 7.6" inner, 2448×1848, wider than 840 dp, vertical hinge | `PaneMode.TWO_PANE` |
+| Book | Vertical hinge, half-opened, at least 600 dp wide | `PaneMode.TWO_PANE` |
+| Tabletop | Horizontal hinge, half-opened | `PaneMode.TABLETOP`, split above and below the hinge |
 
-The accessibility service draws a dark pill at the top center. It shows a cyan waveform while listening, the live transcript, an action line with latency (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move it. Stop flashes the screen red. A separate click-through overlay draws a blue circle with a white border when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
+`FoldLayout` in `core/` is the pure decision. `rememberFoldDecision` in `VoxScreens.kt` feeds it the live `WindowInfoTracker` hinge and the current width and height in dp.
 
-The Quick Settings tile starts or stops listening.
+The accessibility service draws a dark pill at the top center: a cyan waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move the pill. Stop flashes the screen red. A separate click-through overlay draws a blue circle with a white border when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping. The Quick Settings tile (`VoxTileService`) starts or stops listening.
 
-## Safety
+## Module map
 
-- No `INTERNET`, `ACCESS_NETWORK_STATE`, or Wi-Fi state permissions. `verifyNoForbiddenPermissions` fails the release build if the merged manifest or the app sources contain them, or if a banned HTTP client is on the classpath.
-- `allowBackup=false`, `usesCleartextTraffic=false`. Cleartext is also disabled in the network security config.
-- The launcher activity, accessibility service, and Quick Settings tile are exported because Android binds them. The session service and stop receiver are not exported.
-- Release builds are minified with R8.
-- Model files are copied with the system file picker into app-private storage. SHA-256 is stored beside each file. A mismatch on the next check deletes the file. An optional expected hash can be entered before import. GGUF files must start with a valid GGUF header.
-- Banking, wallet, and payment packages are refused. Password, PIN, and OTP fields are not read or typed. Payment words (`pay`, `buy`, `purchase`, `checkout`, `transfer`, `confirm payment`, and the rest in `SafetyGuard`) block the action. "playback" is not treated as "pay".
-- Send, post, delete, submit, share, and similar writes wait five seconds. The pill says `About to <action> in 5... say stop to cancel · say go to go`. The action does not run until the countdown ends or you say "go".
-- Stop, cancel, the pill Stop button, the notification Stop action, or a touch on the screen aborts the in-flight task. The app ignores its own taps for a short window so they do not cancel themselves.
-- Screen text is wrapped as untrusted data. Model output must be exactly one `<tool_call>{JSON}</tool_call>` with integer coordinates from 0 to 1000. A command stops after 8 steps or 3 identical actions.
-- Logs are short status codes. Transcripts, prompts, screenshots, and typed text are not written to logcat. The notification does not contain the transcript.
+| Path | Role |
+| --- | --- |
+| `core/` | JVM library. Router, planner, safety, UI-tree matching, tool-call parser, fold layout, model hashing. No Android SDK. This is what `./gradlew test` runs. |
+| `app/` | Android application. Compose UI, accessibility service, overlay, session, speech, and the JNI vision runtime. |
+| `app/src/main/cpp/vox_runtime.cpp` | JNI implementation of `NativeLlamaRuntime`. Links llama.cpp, `mtmd`, and OpenCL into `libvoxruntime.so`. |
+| `app/src/main/cpp/CMakeLists.txt` | Packages that shared library. Expects static libs from `scripts/build-llama-android.sh`. |
+| `app/libs/sherpa-onnx-arm64.aar` | sherpa-onnx 2.0.4 arm64 runtime (`libonnxruntime.so`, `libsherpa-onnx-jni.so`). |
+| `app/src/main/assets/silero_vad.onnx` | Bundled Silero VAD. Not an imported model. |
+| `app/src/main/jniLibs/arm64-v8a/libadreno-opencl-kernels.so` | Adreno OpenCL kernels loaded beside `libvoxruntime.so`. |
+| `scripts/build-llama-android.sh` | Cross-compiles llama.cpp `5dc06f60` (with `mtmd`) and a static OpenCL ICD loader. |
+| `scripts/resign-apk.sh` | Re-signs an APK with your own keystore. |
+| `scripts/release-checksums.sh` | Writes and checks `SHA256SUMS` for release APKs. |
+| `the private release keystore` | Public sideload key. Replace it before you share a build. |
+| `version.properties` | `VERSION_MAJOR`, `VERSION_MINOR`, `VERSION_PATCH`, `VERSION_CODE`, `VERSION_NAME`. |
 
-## Build
+`settings.gradle.kts` includes `:core` and `:app`. `app` depends on `core`.
 
-JDK 17 bytecode, built with JDK 21. Android SDK 35, build-tools 35.0.0, NDK 27.2.12479018. `scripts/build-llama-android.sh` cross-compiles llama.cpp `5dc06f60` (including `mtmd`) with system CMake and Ninja. Gradle runs that script before the native build.
+## Prerequisites
+
+- JDK 21 to run Gradle. Application bytecode is Java 17 (`jvmTarget` 17).
+- Android SDK 35, build-tools 35.0.0, and NDK `27.2.12479018`.
+- System CMake and Ninja, used by `scripts/build-llama-android.sh` before the native build.
+- A Galaxy Z Fold 8, or another arm64 device on API 31+, to install the APK. This repository's unit tests do not need a device. There is no emulator run in CI here.
 
 ```sh
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export ANDROID_HOME=$HOME/android-sdk
 echo "sdk.dir=$ANDROID_HOME" > local.properties
+```
+
+`local.properties` is gitignored.
+
+## Build and test
+
+```sh
 ./gradlew test verifyNoForbiddenPermissions assembleRelease
 ```
 
-Native flags for this phone: `arm64-v8a`, `armv9.2-a+dotprod+i8mm`, `GGML_OPENCL=ON` with Adreno kernels, `GGML_HEXAGON=OFF`. The Hexagon SDK is not in this build environment, and the stub Hexagon backend is not used. OpenCL is linked statically through the Khronos ICD loader and pointed at `/vendor/lib64/libOpenCL.so` when that file is on the phone. `libadreno-opencl-kernels.so` is packaged beside it. If OpenCL does not come up, generation stays on the CPU. The home screen reports the backend the phone actually registered: `OpenCL, CPU fallback`, `CPU`, or `Hexagon NPU` only if a Hexagon backend was compiled and a device registered.
+- `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`).
+- `verifyNoForbiddenPermissions` fails the build if the merged release manifest or the app sources gain a network permission or a banned client. `assembleRelease` depends on it.
+- `assembleRelease` also runs `buildLlamaAndroid` (`scripts/build-llama-android.sh`) before CMake links `libvoxruntime.so`.
 
-The release APK is signed with `the private release keystore`.
+Native flags for this phone: `arm64-v8a`, `armv9.2-a+dotprod+i8mm`, `GGML_OPENCL=ON` with Adreno kernels, `GGML_HEXAGON=OFF`. OpenCL is linked statically through the Khronos ICD loader and pointed at `/vendor/lib64/libOpenCL.so` when that file is on the phone. If OpenCL does not come up, generation stays on the CPU. The home screen reports the backend the phone actually registered: `OpenCL, CPU fallback`, `CPU`, or `Hexagon NPU` only if a Hexagon backend was compiled and a device registered. This release compiles Hexagon out.
+
+Release signing uses `the private release keystore`:
 
 - Alias: `voxai`
 - Certificate: `CN=VoxAI Sideload`
 
 This key is only for sideloading. Replace it before you share a build. `scripts/resign-apk.sh` signs an APK with your own keystore. You can also point `signingConfigs.sideload` in `app/build.gradle.kts` at your key and run `assembleRelease` again.
 
-Verified on the release APK from this build (`versionName` 1.1.0, 47,720,691 bytes, SHA-256 `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79`):
+## Sideload and restricted settings
+
+1. Copy the release APK to the phone and open it. Allow install from that source if Android asks.
+2. Open VoxAI. The first screen is the setup guide (`VoxOnboarding`).
+3. Open App info, open the menu, and turn on **Allow restricted settings**. Android hides accessibility for sideloaded apps until this is on. The guide's "Open app info" button sends `Settings.ACTION_APPLICATION_DETAILS_SETTINGS`.
+4. Turn on the VoxAI accessibility service.
+5. Allow the microphone, notifications, and (optional) display over other apps.
+6. Allow system settings only if you want voice brightness changes (`WRITE_SETTINGS`).
+7. Tap Listen, or type a command such as `open Clock` or `scroll down` and tap Run.
+8. Add the VoxAI Quick Settings tile for one-tap start and stop.
+9. Say **stop**, tap Stop on the pill, or tap Stop on the notification to end the session.
+
+Fold and unfold while a session is running. The listener is the foreground microphone service, not the activity.
+
+## Import local models
+
+Use **Local models** (`VoxModels`) and the system file picker (`ACTION_OPEN_DOCUMENT`). Files are copied into app-private storage under `filesDir/models/`. VoxAI will not download them. Copy them onto the phone yourself.
+
+| Slot | File you pick | Stored as |
+| --- | --- | --- |
+| Sico-GUI weights | GGUF, Q4_K_M | `models/sico-gui.gguf` |
+| Sico-GUI mmproj | f16 GGUF for the Qwen3.5 vision projector | `models/sico-gui.mmproj` |
+| Fluid encoder | Fluid Speech Pro int8 ONNX | `models/fluid/encoder.onnx` |
+| Fluid decoder | Fluid Speech Pro int8 ONNX | `models/fluid/decoder.onnx` |
+| Fluid joiner | Fluid Speech Pro int8 ONNX | `models/fluid/joiner.onnx` |
+| Fluid tokens | token list | `models/fluid/tokens.txt` |
+
+Silero VAD is already in `app/src/main/assets/silero_vad.onnx`. You do not import it.
+
+Both Sico files are required before a screenshot is sent to the model. All four Fluid files are required before sherpa-onnx takes the microphone. Import can be skipped. Fast-path commands, the accessibility tree, and Android speech work without these files.
+
+Paste a SHA-256 in the optional field before import if you want the copy rejected unless it matches. After a successful copy, the hash is stored in a sibling `*.sha256` file. On the next check, a mismatch deletes the model. GGUF files must start with a valid GGUF header (magic `GGUF`, version 1 through 6).
+
+## Verify the release APK
+
+The v1.1.0 release APK that was audited with this tree:
+
+| Field | Value |
+| --- | --- |
+| `versionName` | 1.1.0 |
+| `versionCode` | 2 |
+| Size | 47,720,691 bytes |
+| SHA-256 | `ea75b58a01a30528147a59749a2bf6781082b40405ffc05c1f9b54173c88ac79` |
+
+Check a file you received:
+
+```sh
+sha256sum VoxAI.apk
+stat -c '%s' VoxAI.apk
+```
+
+Both the digest and the size must match. After you build your own release:
+
+```sh
+scripts/release-checksums.sh generate
+scripts/release-checksums.sh verify
+```
+
+`generate` writes `SHA256SUMS` at the repository root. `verify` runs `sha256sum --strict -c` from that root. APKs are gitignored. Commit `SHA256SUMS` only when you publish a release artifact.
+
+Checks that were recorded on the audited v1.1.0 APK:
 
 - `aapt dump permissions` lists no `INTERNET` or `ACCESS_NETWORK_STATE`
 - `aapt dump badging` reports `native-code: 'arm64-v8a'`
@@ -77,36 +158,6 @@ Verified on the release APK from this build (`versionName` 1.1.0, 47,720,691 byt
   - `libandroidx.graphics.path.so` (10,096 bytes)
 - `libvoxruntime.so` defines `llama_model_load_from_file`, `mtmd_init_from_file`, `mtmd_tokenize`, `mtmd_helper_eval_chunks`, `ggml_backend_opencl_reg`, and `ggml_backend_cpu_reg`. It does not define `ggml_backend_hexagon_reg`. It does not depend on `libOpenCL.so`, `libssl`, or `libcurl`.
 
-Active acceleration in this APK: **OpenCL and CPU**. Hexagon is not active. CPU code is built for `armv9.2-a+dotprod+i8mm` (NEON, dot product, and i8mm).
+Active acceleration in that APK: **OpenCL and CPU**. Hexagon is not active. CPU code is built for `armv9.2-a+dotprod+i8mm` (NEON, dot product, and i8mm).
 
-Unit tests: 15 tests, 0 failures (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`).
-
-This environment has no Android emulator, so the Compose screens, pill, and fold transitions were not exercised on a device. The posture rules are covered by unit tests against the Z Fold 8 sizes.
-
-## Install on a Galaxy Z Fold 8
-
-1. Copy `VoxAI.apk` to the phone and open it. Allow install from that source if Android asks.
-2. Open VoxAI. The first screen is the setup guide.
-3. Open App info → menu → **Allow restricted settings**. Android hides accessibility for sideloaded apps until this is on.
-4. Turn on the VoxAI accessibility service.
-5. Allow the microphone, notifications, and (optional) display over other apps.
-6. Allow system settings only if you want voice brightness changes.
-7. Tap Listen, or type a command such as `open Clock` or `scroll down` and tap Run.
-8. Add the VoxAI Quick Settings tile for one-tap start and stop.
-9. Say **stop**, tap Stop on the pill, or tap Stop on the notification to end the session.
-
-Fold and unfold while a session is running. The listener is not tied to the activity.
-
-## Import models
-
-Use **Local models** and the system file picker. Files stay in app-private storage.
-
-- Sico-GUI-4B weights: GGUF, Q4_K_M (`sico-gui.gguf`)
-- Sico-GUI mmproj: f16 GGUF for the Qwen3.5 vision projector (`sico-gui.mmproj`)
-- Fluid Speech Pro int8 ONNX, NeMo Parakeet TDT transducer: `encoder.onnx`, `decoder.onnx`, `joiner.onnx`, `tokens.txt`
-
-Silero VAD is already in the app. You do not import it. Both Sico files are required before a screenshot is sent to the model. All four Fluid files are required before sherpa-onnx takes the microphone.
-
-Paste a SHA-256 before import if you want the copy rejected unless it matches. Import can be skipped. Voice commands and the accessibility tree work without these files.
-
-Copy the files onto the phone yourself (USB, or a transfer you start outside this app). VoxAI will not download them.
+Unit tests on this tree: 15 tests, 0 failures. This environment has no Android emulator, so the Compose screens, pill, and fold transitions were not exercised on a device. The posture rules are covered by `VisionFoldSafetyTest.foldPostureMatchesZFold8Screens`.
