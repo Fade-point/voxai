@@ -315,4 +315,4 @@ The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass throu
 
 **Change the version.** Edit `version.properties` only. `app/build.gradle.kts` reads it and rejects a `VERSION_NAME` that disagrees with `MAJOR.MINOR.PATCH`. See `CONTRIBUTING.md` for the `versionCode` rule.
 
-Network calls belong in `com.voxai.local.net`. `DefaultModelCatalog` stores the resolve strings and does not fetch them. `verifyNoForbiddenPermissions` checks the merged release manifest allowlist, and `verifyNetworkBoundary` rejects network APIs outside that package. `assembleRelease` depends on both.
+Network calls belong in `com.voxai.local.net`. `DefaultModelCatalog` stores the resolve strings and does not fetch them. Do not put a URL literal in native sources. `verifyNoForbiddenPermissions` checks the merged release manifest allowlist, and `verifyNetworkBoundary` rejects network APIs outside that package. `assembleRelease` depends on both.
