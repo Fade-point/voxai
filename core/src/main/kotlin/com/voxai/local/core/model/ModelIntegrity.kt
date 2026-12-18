@@ -65,24 +65,40 @@ enum class ModelKind {
     FLUID_DECODER,
     FLUID_JOINER,
     FLUID_TOKENS,
+    FLUID_ENCODER_DATA,
+    FLUID_DECODER_DATA,
+    FLUID_JOINER_DATA,
     UNKNOWN,
 }
 
-/** Classifies a picker file name. A GGUF whose name contains `mmproj` is the projector. */
+/**
+ * Classifies a picker or archive entry name.
+ *
+ * External-data names are matched before generic ONNX names, because those
+ * filenames contain both `int8` and `.onnx`. Split GGUF shards and imatrix
+ * files are not weights.
+ */
 object ModelFiles {
-    /** Order matters: mmproj is tested before the generic GGUF rule, tokens before ONNX names. */
     fun classify(fileName: String): ModelKind {
-        val name = fileName.lowercase()
+        val name = fileName.substringAfterLast('/').substringAfterLast('\\').lowercase()
         return when {
             "mmproj" in name && name.endsWith(".gguf") -> ModelKind.SICO_MMPROJ
-            name.endsWith(".gguf") -> ModelKind.SICO_GGUF
-            "token" in name -> ModelKind.FLUID_TOKENS
+            name.endsWith(".gguf") && "imatrix" !in name && !isSplitGguf(name) -> ModelKind.SICO_GGUF
+            name == "encoder-model.int8.onnx.data" -> ModelKind.FLUID_ENCODER_DATA
+            name == "decoder.int8.onnx.data" -> ModelKind.FLUID_DECODER_DATA
+            name == "joiner.int8.onnx.data" -> ModelKind.FLUID_JOINER_DATA
+            name == "vocab.txt" || "token" in name -> ModelKind.FLUID_TOKENS
             "joiner" in name && name.endsWith(".onnx") -> ModelKind.FLUID_JOINER
             "decoder" in name && name.endsWith(".onnx") -> ModelKind.FLUID_DECODER
-            ("encoder" in name || "int8" in name) && name.endsWith(".onnx") -> ModelKind.FLUID_ENCODER
+            ("encoder" in name || name.endsWith(".int8.onnx")) && name.endsWith(".onnx") -> ModelKind.FLUID_ENCODER
             else -> ModelKind.UNKNOWN
         }
     }
+
+    /** True for llama.cpp split shards such as `model-00001-of-00003.gguf`. */
+    fun isSplitGguf(name: String): Boolean = SPLIT.containsMatchIn(name.lowercase())
+
+    private val SPLIT = Regex("-\\d{5}-of-\\d{5}")
 }
 
 /**
@@ -99,14 +115,21 @@ data class SicoSet(
 }
 
 /**
- * Whether all four Fluid Speech Pro files are trusted.
- * [complete] is required before sherpa-onnx takes the microphone.
+ * Whether Fluid Speech Pro can start.
+ *
+ * The four graph files must be trusted, and so must the external-data files
+ * the graphs reference by their upstream names. Silero VAD is bundled and is
+ * not part of this set.
  */
 data class FluidSet(
     val encoder: Boolean,
     val decoder: Boolean,
     val joiner: Boolean,
     val tokens: Boolean,
+    val encoderData: Boolean = false,
+    val decoderData: Boolean = false,
+    val joinerData: Boolean = false,
 ) {
-    val complete: Boolean = encoder && decoder && joiner && tokens
+    val complete: Boolean =
+        encoder && decoder && joiner && tokens && encoderData && decoderData && joinerData
 }

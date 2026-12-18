@@ -46,6 +46,8 @@ import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.flow.collect
+import com.voxai.local.core.catalog.GATED_MESSAGE
+import com.voxai.local.core.catalog.formatStorage
 import com.voxai.local.core.fold.FoldDecision
 import com.voxai.local.core.fold.FoldLayout
 import com.voxai.local.core.fold.Hinge
@@ -73,6 +75,7 @@ data class HomeActions(
     val onBrightness: () -> Unit,
     val onRestricted: () -> Unit,
     val onResetGuide: () -> Unit,
+    val onShowOverlay: () -> Unit,
 )
 
 /**
@@ -257,6 +260,23 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
             Spacer(Modifier.height(6.dp))
             Text(state.status, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
+        if (!state.overlayAttached) {
+            Spacer(Modifier.height(10.dp))
+            Text(state.overlayDetail, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+            Spacer(Modifier.height(8.dp))
+            if (state.askDrawOverlay) {
+                VoxPrimaryButton(
+                    text = "Allow display over other apps",
+                    onClick = actions.onOverlay,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                )
+            }
+            if (state.askAccessibility) {
+                VoxTextButton("Turn on accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
+            }
+            VoxTextButton("Try the pill again", actions.onShowOverlay, Modifier.fillMaxWidth())
+        }
         if (state.confirming) {
             Spacer(Modifier.height(10.dp))
             Text(
@@ -341,7 +361,7 @@ private fun StatusCard(state: VoxUiState, actions: HomeActions) {
         StatusLine("Memory", state.ramLine.ifBlank { "Reading this phone" })
         StatusLine("Accessibility", if (state.accessibilityOn) "On" else "Off")
         StatusLine("Microphone", if (state.micGranted) "Allowed" else "Needed")
-        StatusLine("Overlay", if (state.overlayGranted) "Allowed" else "Optional")
+        StatusLine("Overlay", if (state.overlayAttached) state.overlayDetail else state.overlayDetail.ifBlank { "Not attached" })
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!state.accessibilityOn) VoxTextButton("Accessibility", actions.onAccessibility)
@@ -430,8 +450,8 @@ private val guide = listOf(
         "A quiet ongoing notification keeps the listener alive and has a Stop action. Allow notifications so that Stop button is visible in the shade.",
     ),
     GuideStep(
-        "Local models, when you want them",
-        "Import a Sico-GUI-4B Q4_K_M GGUF and its mmproj f16 file from Files. Fluid Speech Pro int8 ONNX (encoder, decoder, joiner, tokens) can replace Android speech later. You can skip this and use voice control now.",
+        "Install the recommended model",
+        "Galaxy Z Fold 8 uses Sico-GUI-4B GGUF plus its mmproj, and Fluid Speech Pro for speech. One tap downloads about 4.21 GB, checks every file, and wires it up. You can skip and do this later from Local models.",
     ),
     GuideStep(
         "You're set",
@@ -444,12 +464,15 @@ private val guide = listOf(
 fun VoxOnboarding(
     step: Int,
     state: VoxUiState,
+    setup: ModelSetupUi,
     onStep: (Int) -> Unit,
     onFinish: () -> Unit,
     onRestricted: () -> Unit,
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
     onPermissions: () -> Unit,
+    onInstall: () -> Unit,
+    onCancelInstall: () -> Unit,
     themeMode: ThemeMode,
     onTheme: (ThemeMode) -> Unit,
 ) {
@@ -498,6 +521,7 @@ fun VoxOnboarding(
                 onClick = onPermissions,
                 modifier = Modifier.fillMaxWidth(),
             )
+            6 -> ModelInstallBlock(setup, onInstall, onCancelInstall)
         }
         Spacer(Modifier.height(12.dp))
         VoxPrimaryButton(
@@ -512,78 +536,261 @@ fun VoxOnboarding(
 }
 
 /**
- * Import and delete the six local model slots.
+ * Three ways to put a model on the phone: the pinned bundle, a search, or a file the user already has.
  *
- * [onImport] receives the optional expected SHA-256 from the text field. The
- * field is not cleared between rows, so one hash applies to the next import.
+ * Cover is one column. The unfolded inner screen puts the bundle and search on the left
+ * and import plus installed files on the right.
  */
 @Composable
 fun VoxModels(
     snapshot: ModelSnapshot,
+    setup: ModelSetupUi,
+    posture: FoldDecision,
     importing: Boolean,
     note: String,
-    onImport: (ModelKind, String) -> Unit,
+    onInstall: () -> Unit,
+    onCancelInstall: () -> Unit,
+    onSearch: (String) -> Unit,
+    onDownload: (String) -> Unit,
+    onImport: () -> Unit,
     onDelete: (ModelKind) -> Unit,
     onBack: () -> Unit,
     themeMode: ThemeMode,
     onTheme: (ThemeMode) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var expected by rememberSaveable { mutableStateOf("") }
+    val recommended = @Composable {
+        RecommendedCard(setup, onInstall, onCancelInstall)
+    }
+    val search = @Composable { SearchCard(setup, onSearch, onDownload) }
+    val import = @Composable { ImportCard(importing, onImport) }
+    val installed = @Composable { InstalledCard(snapshot, onDelete) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(scheme.background)
-            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Local models", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
         Text(note, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
-        OutlinedTextField(
-            value = expected,
-            onValueChange = { expected = it.trim() },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Optional SHA-256", color = scheme.onSurfaceVariant) },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
-            singleLine = true,
-            shape = RoundedCornerShape(18.dp),
-            colors = voxFieldColors(),
-        )
-        snapshot.rows.forEach { row ->
-            SoftCard {
-                Text(row.title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
-                Text(
-                    if (row.trusted) {
-                        "${row.bytes / 1_000_000} MB · ${row.sha256.take(12)}"
-                    } else if (row.present) {
-                        "Stored, waiting for verification"
-                    } else {
-                        "Not imported"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VoxPrimaryButton(
-                        text = "Import",
-                        onClick = { onImport(row.kind, expected) },
-                        enabled = !importing,
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                    if (row.present) {
-                        VoxOutlinedButton(
-                            text = "Remove",
-                            onClick = { onDelete(row.kind) },
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                    }
+        if (posture.paneMode == PaneMode.SINGLE) {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                recommended()
+                search()
+                import()
+                installed()
+                VoxTextButton("Back", onBack)
+            }
+        } else {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    recommended()
+                    search()
+                }
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    import()
+                    installed()
+                    VoxTextButton("Back", onBack)
                 }
             }
         }
-        VoxTextButton("Back", onBack)
+    }
+}
+
+@Composable
+private fun ModelInstallBlock(setup: ModelSetupUi, onInstall: () -> Unit, onCancel: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        "${formatStorage(setup.bundleBytes)} · ${setup.bundleFiles} files · ${setup.bundleTitle}",
+        style = MaterialTheme.typography.bodyLarge,
+        color = scheme.onSurface,
+    )
+    if (setup.activeVision || setup.activeSpeech) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            listOfNotNull(
+                if (setup.activeVision) "Vision verified" else null,
+                if (setup.activeSpeech) "Speech verified" else null,
+            ).joinToString(" · "),
+            color = scheme.primary,
+            style = MaterialTheme.typography.titleMedium,
+        )
+    }
+    if (setup.metered) {
+        Spacer(Modifier.height(8.dp))
+        Text("This network looks metered. The download is about 4.21 GB.", color = scheme.onSurfaceVariant)
+    }
+    if (setup.offline) {
+        Spacer(Modifier.height(8.dp))
+        Text("Connect to a network to download models.", color = scheme.onSurface)
+    }
+    if (setup.label.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Text(setup.label, color = scheme.onSurfaceVariant)
+    }
+    if (setup.busy || setup.fraction > 0f) {
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { setup.fraction.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth(),
+            color = scheme.primary,
+            trackColor = scheme.surfaceContainerHighest,
+        )
+    }
+    if (setup.error.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Text(setup.error, color = scheme.error)
+    }
+    Spacer(Modifier.height(12.dp))
+    VoxPrimaryButton(
+        text = when {
+            setup.busy -> "Downloading…"
+            setup.activeVision && setup.activeSpeech -> "Recommended model is active"
+            else -> "Install recommended model"
+        },
+        onClick = onInstall,
+        enabled = !setup.busy,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (setup.busy) VoxTextButton("Cancel download", onCancel, Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun RecommendedCard(setup: ModelSetupUi, onInstall: () -> Unit, onCancel: () -> Unit) {
+    SoftCard {
+        Text("Recommended default", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Sico-GUI-4B GGUF and mmproj, plus Fluid Speech Pro. The app checks each file and loads it. Silero VAD is already in the app.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(10.dp))
+        ModelInstallBlock(setup, onInstall, onCancel)
+    }
+}
+
+@Composable
+private fun SearchCard(setup: ModelSetupUi, onSearch: (String) -> Unit, onDownload: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    var query by rememberSaveable { mutableStateOf("") }
+    SoftCard {
+        Text("Search Hugging Face", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Find another GGUF. VoxAI pairs weights with an mmproj when one is published, then downloads and sets it up.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Model name", color = scheme.onSurfaceVariant) },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onSearch(query) }),
+            shape = RoundedCornerShape(18.dp),
+            colors = voxFieldColors(),
+        )
+        Spacer(Modifier.height(8.dp))
+        VoxPrimaryButton(
+            text = if (setup.busy) "Working…" else "Search",
+            onClick = { onSearch(query) },
+            enabled = !setup.busy && query.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (setup.warning.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(setup.warning, color = scheme.onSurface)
+        }
+        setup.hits.forEach { hit ->
+            Spacer(Modifier.height(10.dp))
+            Text(hit.repoId, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+            Text(
+                "${hit.downloads} downloads · ${hit.likes} likes",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+            )
+            if (hit.gated) {
+                Text(GATED_MESSAGE, color = scheme.onSurface)
+            } else {
+                VoxOutlinedButton(
+                    text = "Download and set up",
+                    onClick = { onDownload(hit.repoId) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportCard(importing: Boolean, onImport: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    SoftCard {
+        Text("Import your own", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Choose .gguf weights, an mmproj .gguf, Fluid .onnx files, vocab.txt or tokens.txt, the .onnx.data files, or a .zip of those. They are copied into app storage and checked.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        VoxPrimaryButton(
+            text = if (importing) "Importing…" else "Choose files",
+            onClick = onImport,
+            enabled = !importing,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun InstalledCard(snapshot: ModelSnapshot, onDelete: (ModelKind) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    SoftCard {
+        Text("On this phone", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            when {
+                snapshot.sico.ready && snapshot.fluid.complete -> "Vision active · Speech active"
+                snapshot.sico.ready -> "Vision active · Speech not ready"
+                snapshot.fluid.complete -> "Speech active · Vision not ready"
+                else -> "Nothing active yet"
+            },
+            color = scheme.primary,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        snapshot.rows.forEach { row ->
+            Spacer(Modifier.height(8.dp))
+            Text(row.title, color = scheme.onSurface, style = MaterialTheme.typography.titleSmall)
+            Text(
+                when {
+                    row.trusted -> "Verified · ${formatStorage(row.bytes)}"
+                    row.present -> "Stored, waiting for verification"
+                    else -> "Not installed"
+                },
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (row.present) {
+                VoxTextButton("Remove", { onDelete(row.kind) })
+            }
+        }
     }
 }
 

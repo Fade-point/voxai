@@ -314,16 +314,19 @@ class VisionFoldSafetyTest {
         repeat(49) { assertNotEquals(EnergyVad.Event.SPEECH_END, vad.accept(quiet)) }
         assertEquals(EnergyVad.Event.SPEECH_END, vad.accept(quiet))
 
-        assertTrue(ManifestSecurity.violations("""<uses-permission android:name="android.permission.INTERNET"/>""").isNotEmpty())
+        assertTrue(ManifestSecurity.violations("""<uses-permission android:name="android.permission.READ_CONTACTS"/>""").isNotEmpty())
         assertTrue(ManifestSecurity.violations("""android:usesCleartextTraffic="true"""").contains("usesCleartextTraffic"))
         assertTrue(ManifestSecurity.violations("""android:allowBackup="true"""").contains("allowBackup"))
         val clean = """
             <manifest>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-              <application android:allowBackup="false" android:usesCleartextTraffic="false"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <application android:allowBackup="false" android:usesCleartextTraffic="false" android:debuggable="false" android:networkSecurityConfig="@xml/network_security_config"/>
             </manifest>
         """.trimIndent()
         assertTrue(ManifestSecurity.violations(clean).isEmpty())
+        assertTrue(ManifestSecurity.violations(clean.replace("INTERNET", "READ_SMS")).isNotEmpty())
     }
 
     private fun assertRejected(output: String) {

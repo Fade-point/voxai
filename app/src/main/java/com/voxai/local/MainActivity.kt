@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
-import com.voxai.local.core.model.ModelKind
 import com.voxai.local.core.theme.ThemeMode
 import com.voxai.local.core.theme.VoxPalettes
 import com.voxai.local.core.theme.isSystemDark
@@ -50,18 +49,19 @@ class MainActivity : ComponentActivity() {
     private val runtime by lazy { (application as VoxApp).runtime }
     private val store by lazy { OnboardingStore(this) }
     private val themeStore by lazy { ThemeStore(this) }
-    private var pendingKind: ModelKind? = null
-    private var expectedHash: String = ""
     private val configTick = mutableIntStateOf(0)
     private var showModels by mutableStateOf(false)
     private var guideDone by mutableStateOf(false)
     private var step by mutableIntStateOf(0)
     private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        val kind = pendingKind
-        pendingKind = null
-        if (uri != null && kind != null) runtime.importModel(uri, kind, expectedHash)
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            uris.forEach { uri ->
+                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+            runtime.importLocals(uris)
+        }
     }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
                 isSystemDark(context.resources.configuration.uiMode)
             }
             val state by runtime.state.collectAsState()
+            val setup by runtime.setup.collectAsState()
             val posture = rememberFoldDecision(configurationTick)
             val revision = state.modelsRevision
             val snapshot = remember(revision) { runtime.snapshot() }
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
                         !guideDone -> VoxOnboarding(
                             step = step,
                             state = state,
+                            setup = setup,
                             onStep = { step = it },
                             onFinish = {
                                 store.setDone(true)
@@ -107,18 +109,22 @@ class MainActivity : ComponentActivity() {
                             onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
                             onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
                             onPermissions = { askPermissions() },
+                            onInstall = { runtime.installRecommended() },
+                            onCancelInstall = { runtime.cancelSetup() },
                             themeMode = themeMode,
                             onTheme = onTheme,
                         )
                         showModels -> VoxModels(
                             snapshot = snapshot,
+                            setup = setup,
+                            posture = posture,
                             importing = state.importing,
                             note = rememberModelNote(state),
-                            onImport = { kind, hash ->
-                                pendingKind = kind
-                                expectedHash = hash
-                                picker.launch(arrayOf("*/*"))
-                            },
+                            onInstall = { runtime.installRecommended() },
+                            onCancelInstall = { runtime.cancelSetup() },
+                            onSearch = { runtime.searchModels(it) },
+                            onDownload = { runtime.downloadAlternative(it) },
+                            onImport = { picker.launch(arrayOf("*/*")) },
                             onDelete = { runtime.deleteModel(it) },
                             onBack = { showModels = false },
                             themeMode = themeMode,
@@ -143,6 +149,7 @@ class MainActivity : ComponentActivity() {
                                     step = 0
                                     guideDone = false
                                 },
+                                onShowOverlay = { runtime.ensureOverlay() },
                             ),
                             themeMode = themeMode,
                             onTheme = onTheme,

@@ -8,10 +8,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import com.voxai.local.core.catalog.GATED_MESSAGE
 import com.voxai.local.core.command.Layer
+import com.voxai.local.core.overlay.OverlayGate
 import com.voxai.local.core.command.MediaControl
 import com.voxai.local.core.command.ParsedCommand
 import com.voxai.local.core.command.ScrollDirection
@@ -47,7 +50,13 @@ import com.voxai.local.data.ImportResult
 import com.voxai.local.data.ModelRepository
 import com.voxai.local.data.ModelSnapshot
 import com.voxai.local.device.AppActions
+import com.voxai.local.net.InstallOutcome
+import com.voxai.local.net.ModelDownloadRepository
+import com.voxai.local.net.NetworkStatus
+import com.voxai.local.overlay.DrawOverlayPresenter
+import com.voxai.local.overlay.OverlayHost
 import com.voxai.local.service.VoxSessionService
+import com.voxai.local.ui.ModelSetupUi
 import com.voxai.local.ui.VoxUiState
 import com.voxai.local.util.SafeLog
 import com.voxai.local.vision.NativeLlamaRuntime
@@ -82,6 +91,16 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Connected accessibility service, or null when it is off. */
     @Volatile var bridge: A11yBridge? = null
+
+    /** Accessibility service while it is the overlay host. */
+    @Volatile var overlayHost: OverlayHost? = null
+
+    /** First-run and Local models download state. Updated only after a tap. */
+    val setup = MutableStateFlow(ModelSetupUi())
+
+    private val downloads by lazy { ModelDownloadRepository(app, models) }
+    private val network by lazy { NetworkStatus(app) }
+    private var drawOverlay: DrawOverlayPresenter? = null
 
     private val safety = SafetyGuard()
     private val planner = CommandPlanner(safety = safety)
@@ -141,6 +160,63 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     /** Update the home-screen accessibility line when the service connects or leaves. */
     fun onAccessibilityChanged(connected: Boolean) {
         state.update { it.copy(accessibilityOn = connected) }
+        if (!connected && !state.value.overlayAttached) {
+            val choice = OverlayGate.choose(false, false, Settings.canDrawOverlays(app))
+            state.update { it.copy(askAccessibility = choice.askAccessibility, askDrawOverlay = choice.askDrawOverlay) }
+        }
+    }
+
+    /** Show the pill for the current host, or explain which permission is missing. */
+    fun ensureOverlay() {
+        val host = overlayHost
+        if (host != null) {
+            host.ensureOverlay()
+            return
+        }
+        showDrawOverlayOrAsk()
+    }
+
+    /** The accessibility window is on screen. Hide a draw-over fallback if one was up. */
+    fun onOverlayShown(accessibility: Boolean, detail: String) {
+        if (accessibility) drawOverlay?.hide()
+        state.update {
+            it.copy(
+                overlayAttached = true,
+                overlayDetail = if (accessibility) "On · accessibility overlay" else "On · display over other apps",
+                askDrawOverlay = false,
+                askAccessibility = !accessibility && !it.accessibilityOn,
+                overlayGranted = Settings.canDrawOverlays(app) || it.overlayGranted,
+            )
+        }
+        SafeLog.code(if (accessibility) "overlay.a11y" else "overlay.draw")
+    }
+
+    /** Accessibility attach failed. Try draw-over, or surface the permission card. */
+    fun onAccessibilityOverlayFailed(code: String) {
+        SafeLog.code("overlay.attach.fail")
+        if (Settings.canDrawOverlays(app) && presenter().ensureShown()) {
+            onOverlayShown(accessibility = false, detail = "application-overlay")
+            return
+        }
+        val choice = OverlayGate.choose(
+            accessibilityConnected = bridge != null,
+            accessibilityAttachFailed = true,
+            canDrawOverlays = Settings.canDrawOverlays(app),
+        )
+        state.update {
+            it.copy(
+                overlayAttached = false,
+                overlayDetail = "Not on screen · $code",
+                askDrawOverlay = choice.askDrawOverlay,
+                askAccessibility = choice.askAccessibility,
+            )
+        }
+    }
+
+    /** Fold or rotation. Both overlay hosts reattach onto the display that is on. */
+    fun onDisplayChanged() {
+        overlayHost?.refreshOverlay()
+        drawOverlay?.onScreenChanged()
     }
 
     /** True only after [startListening] and until [stopListening]. A sticky service restart must not treat this as true. */
@@ -153,6 +229,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             return
         }
         listenWanted = true
+        ensureOverlay()
         val intent = Intent(app, VoxSessionService::class.java).setAction(VoxSessionService.ACTION_LISTEN)
         ContextCompat.startForegroundService(app, intent)
     }
@@ -233,6 +310,108 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         vision.reset()
         nativeRuntime.resetCache()
         SafeLog.code("trim.memory")
+    }
+
+    /** One-tap install of the pinned Galaxy Z Fold 8 bundle. */
+    fun installRecommended() {
+        if (setup.value.busy) return
+        scope.launch {
+            val online = withContext(Dispatchers.IO) { network.online() }
+            val metered = withContext(Dispatchers.IO) { network.metered() }
+            setup.update { it.copy(busy = true, offline = !online, metered = metered, error = "", warning = "", label = "Checking storage…", fraction = 0f) }
+            val error = withContext(Dispatchers.IO) {
+                downloads.installRecommended { tick ->
+                    val fraction = if (tick.fileCount == 0) 0f else {
+                        val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
+                        ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
+                    }
+                    setup.update { it.copy(fraction = fraction, label = "${tick.fileIndex + 1} of ${tick.fileCount} · ${tick.label}") }
+                }
+            }
+            finishSetup(error, "")
+        }
+    }
+
+    /** Search compatible GGUF repos. Runs only from the search button. */
+    fun searchModels(query: String) {
+        if (setup.value.busy) return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            setup.update { it.copy(error = "Type a model name to search.") }
+            return
+        }
+        scope.launch {
+            setup.update { it.copy(busy = true, error = "", warning = "", label = "Searching…") }
+            val result = withContext(Dispatchers.IO) { runCatching { downloads.search(trimmed) } }
+            setup.update {
+                it.copy(
+                    busy = false,
+                    hits = result.getOrDefault(emptyList()),
+                    error = if (result.isFailure) "Search failed." else "",
+                    label = "",
+                )
+            }
+        }
+    }
+
+    /** Download and store the GGUF pair for a search result. Gated repos are refused. */
+    fun downloadAlternative(repoId: String) {
+        if (setup.value.busy) return
+        val card = setup.value.hits.firstOrNull { it.repoId == repoId }
+        if (card?.gated == true) {
+            setup.update { it.copy(error = GATED_MESSAGE) }
+            return
+        }
+        scope.launch {
+            setup.update { it.copy(busy = true, error = "", warning = "", label = "Downloading…", fraction = 0f) }
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    downloads.installAlternative(repoId) { tick ->
+                        val fraction = if (tick.fileCount == 0) 0f else {
+                            val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
+                            ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
+                        }
+                        setup.update { it.copy(fraction = fraction, label = tick.label) }
+                    }
+                }
+            }
+            when (val value = outcome.getOrNull()) {
+                is InstallOutcome.Stored -> finishSetup(null, value.warning)
+                is InstallOutcome.Failed -> finishSetup(value.message, "")
+                null -> finishSetup("Download failed.", "")
+            }
+        }
+    }
+
+    /** Stop the download thread and delete partial files. */
+    fun cancelSetup() {
+        downloads.cancel()
+    }
+
+    /** Import one or more picker files, including a zip of model files. */
+    fun importLocals(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            state.update { it.copy(importing = true, status = "Importing model…") }
+            val failures = mutableListOf<String>()
+            for (uri in uris) {
+                val name = displayName(uri)
+                val result = withContext(Dispatchers.IO) { models.importNamed(uri, name, null) }
+                if (result is ImportResult.Failed) failures += result.message
+            }
+            modelsChecked = true
+            val snap = models.snapshot()
+            val nativeStatus = nativeRuntime.prepare(plan)
+            state.update {
+                it.copy(
+                    importing = false,
+                    modelsRevision = it.modelsRevision + 1,
+                    status = failures.firstOrNull() ?: "Model stored.",
+                )
+            }
+            publishHardware(nativeStatus, snap)
+            if (snap.fluid.complete) speech?.reloadCapture()
+        }
     }
 
     /** Copy [uri] on a background dispatcher, then refresh the hardware lines. */
@@ -866,5 +1045,56 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 modelsRevision = it.modelsRevision + 1,
             )
         }
+        setup.update { it.copy(activeVision = snap.sico.ready, activeSpeech = snap.fluid.complete) }
+    }
+
+    private fun showDrawOverlayOrAsk() {
+        val granted = Settings.canDrawOverlays(app)
+        if (granted && presenter().ensureShown()) {
+            onOverlayShown(accessibility = false, detail = "application-overlay")
+            return
+        }
+        val choice = OverlayGate.choose(false, false, granted)
+        state.update {
+            it.copy(
+                overlayAttached = false,
+                overlayDetail = if (granted) "Not on screen · attach-rejected" else "Allow display over other apps to show the pill",
+                askDrawOverlay = true,
+                askAccessibility = choice.askAccessibility,
+            )
+        }
+    }
+
+    private fun presenter(): DrawOverlayPresenter {
+        return drawOverlay ?: DrawOverlayPresenter(app, scope, state).also { drawOverlay = it }
+    }
+
+    private fun finishSetup(error: String?, warning: String) {
+        val snap = models.snapshot()
+        val nativeStatus = nativeRuntime.prepare(plan)
+        publishHardware(nativeStatus, snap)
+        if (snap.fluid.complete) speech?.reloadCapture()
+        setup.update {
+            it.copy(
+                busy = false,
+                error = error.orEmpty(),
+                warning = warning,
+                fraction = if (error == null) 1f else it.fraction,
+                label = if (error == null) "Installed" else "",
+                activeVision = snap.sico.ready,
+                activeSpeech = snap.fluid.complete,
+            )
+        }
+        state.update { it.copy(status = error ?: "Model stored.", modelsRevision = it.modelsRevision + 1) }
+    }
+
+    private fun displayName(uri: Uri): String {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val name = cursor.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
     }
 }

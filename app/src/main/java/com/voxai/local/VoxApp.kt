@@ -19,7 +19,9 @@ class VoxApp : Application() {
         super.onCreate()
         runtime = VoxRuntime(this)
         registerComponentCallbacks(object : ComponentCallbacks2 {
-            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                runtime.onDisplayChanged()
+            }
 
             override fun onLowMemory() {
                 runtime.onLowMemory()

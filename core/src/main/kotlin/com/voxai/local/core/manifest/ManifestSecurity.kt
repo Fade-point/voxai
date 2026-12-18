@@ -1,37 +1,59 @@
 package com.voxai.local.core.manifest
 
 /**
- * Pure check of a manifest XML string.
+ * Exact permission allowlist for the release manifest.
  *
- * The Gradle task `verifyNoForbiddenPermissions` enforces the same permission
- * list and the same backup and cleartext flags on the merged release manifest.
+ * Microphone, overlay, and settings permissions stay. Model download may add
+ * only [INTERNET] and [ACCESS_NETWORK_STATE]. Anything else is a violation.
+ * Backup, cleartext, debuggable, and the network security config are required
+ * to be the hardened values.
  */
 object ManifestSecurity {
-    val forbiddenPermissions: List<String> = listOf(
-        "android.permission.INTERNET",
-        "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.ACCESS_WIFI_STATE",
-        "android.permission.CHANGE_NETWORK_STATE",
-        "android.permission.CHANGE_WIFI_STATE",
-        "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+    const val INTERNET = "android.permission.INTERNET"
+    const val ACCESS_NETWORK_STATE = "android.permission.ACCESS_NETWORK_STATE"
+
+    val allowedPermissions: List<String> = listOf(
+        INTERNET,
+        ACCESS_NETWORK_STATE,
+        "android.permission.RECORD_AUDIO",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.WRITE_SETTINGS",
+        // AndroidX adds this signature permission so its receivers stay unexported.
+        "com.voxai.local.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     )
 
+    private val permissionPattern =
+        Regex("""<uses-permission(?:-sdk-\d+)?\b[^>]*\bandroid:name\s*=\s*"([^"]+)"""")
+
     /**
-     * Names of forbidden permissions found in [manifestXml], plus
-     * `usesCleartextTraffic` or `allowBackup` when those attributes are true.
-     * An empty list means the snippet passed.
+     * Problems in [manifestXml]. An empty list means the snippet matches the
+     * allowlist and the hardened application flags.
      */
     fun violations(manifestXml: String): List<String> {
         val found = mutableListOf<String>()
-        for (permission in forbiddenPermissions) {
-            if (manifestXml.contains(permission)) found += permission
+        for (match in permissionPattern.findAll(manifestXml)) {
+            val name = match.groupValues[1]
+            if (name !in allowedPermissions) found += name
         }
-        if (Regex("""android:usesCleartextTraffic\s*=\s*"true"""").containsMatchIn(manifestXml)) {
-            found += "usesCleartextTraffic"
-        }
-        if (Regex("""android:allowBackup\s*=\s*"true"""").containsMatchIn(manifestXml)) {
+        if (!Regex("""android:allowBackup\s*=\s*"false"""").containsMatchIn(manifestXml)) {
             found += "allowBackup"
         }
-        return found
+        val cleartextTrue = Regex("""android:usesCleartextTraffic\s*=\s*"true"""").containsMatchIn(manifestXml)
+        val cleartextFalse = Regex("""android:usesCleartextTraffic\s*=\s*"false"""").containsMatchIn(manifestXml)
+        if (cleartextTrue || !cleartextFalse) found += "usesCleartextTraffic"
+        if (Regex("""android:debuggable\s*=\s*"true"""").containsMatchIn(manifestXml)) {
+            found += "debuggable"
+        }
+        if (!Regex("""android:debuggable\s*=\s*"false"""").containsMatchIn(manifestXml)) {
+            found += "debuggable"
+        }
+        if (!Regex("""android:networkSecurityConfig\s*=\s*"@xml/network_security_config"""").containsMatchIn(manifestXml)) {
+            found += "networkSecurityConfig"
+        }
+        return found.distinct()
     }
 }

@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">VoxAI</string>
     <string name="tile_label">VoxAI</string>
-    <string name="accessibility_description">VoxAI listens when you start it and performs the voice commands you give on this phone. It can read on-screen labels, tap, type, and scroll. It does not use the network. It will not touch payment, banking, wallet, password, PIN, or OTP screens. You can stop it by saying stop, tapping Stop on the pill, or using the notification.</string>
+    <string name="accessibility_description">VoxAI listens when you start it and performs the voice commands you give on this phone. It can read on-screen labels, tap, type, and scroll. Speech and screenshots stay on this phone. Model files download only when you tap install, and only from Hugging Face. It will not touch payment, banking, wallet, password, PIN, or OTP screens. You can stop it by saying stop, tapping Stop on the pill, or using the notification.</string>
     <string name="notification_channel">VoxAI session</string>
     <string name="notification_text">Listening. Stop ends the session.</string>
     <string name="notification_stop">Stop</string>
