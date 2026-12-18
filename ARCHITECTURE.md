@@ -271,7 +271,7 @@ The Android recognizer requests `EXTRA_PREFER_OFFLINE`, partial results, and one
 
 `VoxHome` renders that mode. Single is one scrolling column. Two panes put Listen and the command field on the left and status plus safety on the right. Tabletop puts status on the top half and Listen on the bottom half, with a gap for the hinge. `VoxTheme` follows Bright, Dark, or System. System uses the phone night mode. Dynamic color is repaired against `VoxPalettes` when a foreground fails contrast.
 
-`VoxOnboarding` is eight steps stored in `OnboardingStore` (`voxai_prefs` / `onboarding_done`). `VoxModels` lists the six `ModelKind` rows and takes an optional expected SHA-256.
+`VoxOnboarding` is eight steps stored in `OnboardingStore` (`voxai_prefs` / `onboarding_done`). `VoxModels` lists the `ModelKind` rows from `ModelSnapshot` and takes an optional expected SHA-256.
 
 ## Overlay
 
@@ -283,18 +283,23 @@ The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass throu
 
 ## Models and integrity
 
-`ModelRepository` copies the picker stream to `*.partial`, checks it, then renames it into place. A crash mid-copy is cleaned by `sweepPartials`.
+`ModelRepository` delegates to `ModelStorage`. A picker import or `commit` lands in `*.partial`, is checked, then renamed onto the slot. A crash mid-copy is cleaned by `sweepPartials`, which also restores a slot left behind a `.replacing` backup. `commit` takes a staged file or an `InputStream` and requires the expected SHA-256. `VoxRuntime.commitModel` and `VoxRuntime.refreshModels` call `snapshot()` and `publishHardware` after a commit so a downloader does not need the file picker.
+
+`DefaultModelCatalog` is the pinned manifest for those slots. It records repo, revision, byte size, SHA-256, license, and a Hugging Face resolve string. It does not open a connection. Weight files in that manifest keep their upstream filenames on disk.
 
 | `ModelKind` | Destination | Check |
 | --- | --- | --- |
 | `SICO_GGUF` | `models/sico-gui.gguf` | GGUF header |
 | `SICO_MMPROJ` | `models/sico-gui.mmproj` | GGUF header. `ModelFiles.classify` prefers a name containing `mmproj`. |
-| `FLUID_ENCODER` | `models/fluid/encoder.onnx` | Non-empty (at least 32 bytes) |
-| `FLUID_DECODER` | `models/fluid/decoder.onnx` | Non-empty |
-| `FLUID_JOINER` | `models/fluid/joiner.onnx` | Non-empty |
-| `FLUID_TOKENS` | `models/fluid/tokens.txt` | Non-empty. A name containing `token` classifies as tokens. |
+| `FLUID_ENCODER` | `models/fluid/encoder.onnx` | Non-empty (at least 32 bytes). Upstream name `encoder-model.int8.onnx`. |
+| `FLUID_ENCODER_DATA` | `models/fluid/encoder-model.int8.onnx.data` | Non-empty. The filename is the one the encoder graph references. |
+| `FLUID_DECODER` | `models/fluid/decoder.onnx` | Non-empty. Upstream name `decoder.int8.onnx`. |
+| `FLUID_DECODER_DATA` | `models/fluid/decoder.int8.onnx.data` | Non-empty. Exact upstream filename. |
+| `FLUID_JOINER` | `models/fluid/joiner.onnx` | Non-empty. Upstream name `joiner.int8.onnx`. |
+| `FLUID_JOINER_DATA` | `models/fluid/joiner.int8.onnx.data` | Non-empty. Exact upstream filename. |
+| `FLUID_TOKENS` | `models/fluid/tokens.txt` | Non-empty. `vocab.txt` and a name containing `token` both classify as tokens. |
 
-`Sha256.hexStreaming` hashes the stored bytes. The digest is written to `filename.sha256`. `verifyOrDelete` recomputes it and deletes the file on mismatch. An optional expected hash must itself be 64 hex characters (`Sha256.matches`). `SicoSet.ready` requires both files present and both hashes trusted. `FluidSet.complete` requires all four files trusted.
+`Sha256.hexStreaming` hashes the stored bytes. The digest is written to `filename.sha256`. `verifyOrDelete` recomputes it and deletes the file when the sidecar is missing or does not match. An expected hash must itself be 64 hex characters (`Sha256.matches`). `SicoSet.ready` requires both files present and both hashes trusted. `FluidSet.complete` requires all seven files trusted. The int8 graphs are external-data files, so a graph slot alone is not enough. Picker import and `commit` share that rule.
 
 ## Logging
 
@@ -306,8 +311,8 @@ The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass throu
 
 **Add a vision tool.** Add the name to `ToolCallParser`, validate its arguments there, add a signature in `VisionController.signature`, and perform it in `VoxRuntime.performCall`. Update the schema text in `SicoPrompt.SYSTEM`. That changes `SYSTEM_HASH`, so old KV prefixes miss on purpose. Add a case to `VisionFoldSafetyTest.parsesStrictToolCallsAndRejectsInjection`.
 
-**Add a model slot.** Add a `ModelKind`, a path in `ModelRepository.fileFor`, and a rule in `ModelFiles.classify`. `snapshot()` builds the rows `VoxModels` renders. Keep GGUF header checks on weight files.
+**Add a model slot.** Add a `ModelKind`, a path in `ModelSlots.relativePath`, a title, and a rule in `ModelFiles.classify`. `snapshot()` builds the rows `VoxModels` renders. Keep GGUF header checks on Sico files. A Fluid weight file must use the filename the ONNX graph references.
 
 **Change the version.** Edit `version.properties` only. `app/build.gradle.kts` reads it and rejects a `VERSION_NAME` that disagrees with `MAJOR.MINOR.PATCH`. See `CONTRIBUTING.md` for the `versionCode` rule.
 
-Do not add a network client, a network permission, or a URL literal in `app/src/main` or `core/src/main`. `verifyNoForbiddenPermissions` scans those trees and the merged release manifest, and `assembleRelease` depends on that task.
+Do not add a network client or a network permission, and do not open a connection from `app/src/main` or `core/src/main`. `DefaultModelCatalog` may store Hugging Face resolve strings for a downloader. It must not fetch them. Do not put a URL literal in native sources. `verifyNoForbiddenPermissions` scans those trees and the merged release manifest, and `assembleRelease` depends on that task.

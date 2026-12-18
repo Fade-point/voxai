@@ -512,7 +512,7 @@ fun VoxOnboarding(
 }
 
 /**
- * Import and delete the six local model slots.
+ * Import and delete the local model slots.
  *
  * [onImport] receives the optional expected SHA-256 from the text field. The
  * field is not cleared between rows, so one hash applies to the next import.
