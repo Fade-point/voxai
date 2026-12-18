@@ -3,12 +3,13 @@ package com.voxai.local.overlay
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
@@ -21,7 +22,12 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.voxai.local.R
+import com.voxai.local.core.theme.FeedbackMarks
+import com.voxai.local.core.theme.VoxPalette
+import com.voxai.local.core.theme.VoxPalettes
+import com.voxai.local.core.theme.isSystemDark
 import com.voxai.local.core.tree.RectI
+import com.voxai.local.data.ThemeStore
 import com.voxai.local.ui.VoxUiState
 import kotlin.math.abs
 import kotlin.math.sin
@@ -32,6 +38,7 @@ import kotlin.math.sin
  * The pill is touchable and starts centered under the status bar. Dragging the
  * transcript past touch slop pins it. The feedback window is not touchable:
  * tap ripples and "where is" markers do not steal touches from the app below.
+ * Bright and Dark palettes recolor the pill without moving it or stopping listening.
  */
 class OverlayController(private val service: AccessibilityService) {
     private val windowManager = service.getSystemService(WindowManager::class.java)
@@ -45,22 +52,33 @@ class OverlayController(private val service: AccessibilityService) {
     private var dragOriginY = 0
     private var downRawX = 0f
     private var downRawY = 0f
+    private var appliedDark: Boolean? = null
+    private var lastState: VoxUiState? = null
+    private val themeStore = ThemeStore(service)
+    private var stopThemeListen: (() -> Unit)? = null
     /** Invoked by the pill Stop button. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
+
+    init {
+        stopThemeListen = themeStore.listen { applyTheme() }
+    }
 
     /** Add the feedback window, then the pill. Safe to call once. */
     fun attach() {
         if (attached) return
         pill.onStop = { onStop?.invoke() }
         pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
+        applyTheme()
         windowManager.addView(feedback, feedbackParams)
         windowManager.addView(pill, pillParams)
         attached = true
         pill.viewTreeObserver.addOnGlobalLayoutListener { centerIfNeeded() }
     }
 
-    /** Remove both windows. */
+    /** Remove both windows and stop watching the theme preference. */
     fun detach() {
+        stopThemeListen?.invoke()
+        stopThemeListen = null
         if (!attached) return
         runCatching { windowManager.removeView(pill) }
         runCatching { windowManager.removeView(feedback) }
@@ -69,14 +87,25 @@ class OverlayController(private val service: AccessibilityService) {
 
     /** Push listening, transcript, confirm, and answer state into the pill. */
     fun render(state: VoxUiState) {
+        lastState = state
         if (!attached) return
+        val dark = themeStore.current().resolveDark(isSystemDark(service.resources.configuration.uiMode))
+        if (appliedDark != dark) applyTheme()
         pill.render(state)
         if (state.flashToken != feedback.flashToken) {
             feedback.flash(state.flashToken)
         }
     }
 
-    /** Blue fill and white ring at a tap, fading over about half a second. */
+    /** Recolor the pill for the saved theme and this configuration. Does not move it. */
+    fun applyTheme(config: Configuration = service.resources.configuration) {
+        val dark = themeStore.current().resolveDark(isSystemDark(config.uiMode))
+        appliedDark = dark
+        pill.applyPalette(if (dark) VoxPalettes.dark else VoxPalettes.light)
+        lastState?.let { pill.render(it) }
+    }
+
+    /** Blue fill and white ring at a tap, with a dark halo, fading over about half a second. */
     fun showTap(x: Int, y: Int) {
         if (attached) feedback.showTap(x, y)
     }
@@ -172,6 +201,9 @@ private class WaveformView(context: android.content.Context) : View(context) {
             invalidate()
         }
     }
+    var idleColor: Int = VoxPalettes.dark.waveIdle
+    var activeColor: Int = VoxPalettes.dark.waveActive
+    var activeAltColor: Int = VoxPalettes.dark.waveActiveAlt
     var listening: Boolean = false
         set(value) {
             field = value
@@ -202,7 +234,7 @@ private class WaveformView(context: android.content.Context) : View(context) {
             val barHeight = height * amp
             val left = gap + index * (barWidth + gap)
             val top = (height - barHeight) / 2f
-            paint.color = if (!listening) Color.parseColor("#8AA0B8") else if (index % 2 == 0) Color.parseColor("#3DDCFF") else Color.parseColor("#2F6BFF")
+            paint.color = if (!listening) idleColor else if (index % 2 == 0) activeColor else activeAltColor
             canvas.drawRoundRect(left, top, left + barWidth, top + barHeight, barWidth / 2f, barWidth / 2f, paint)
         }
     }
@@ -217,6 +249,8 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     val dragHandle: LinearLayout
     var onStop: (() -> Unit)? = null
     private var seenFlash = 0
+    private var palette: VoxPalette = VoxPalettes.dark
+    private lateinit var stopButton: TextView
 
     init {
         orientation = VERTICAL
@@ -249,12 +283,10 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         dragHandle.addView(transcript)
         dragHandle.addView(meta)
         dragHandle.addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, dp(8)).apply { topMargin = dp(6) })
-        val stop = TextView(context).apply {
+        stopButton = TextView(context).apply {
             text = "Stop"
-            setTextColor(Color.WHITE)
             textSize = 13f
             gravity = Gravity.CENTER
-            background = context.getDrawable(R.drawable.bg_stop)
             minWidth = dp(64)
             minHeight = dp(40)
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -263,7 +295,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         }
         row.addView(waveform)
         row.addView(dragHandle)
-        row.addView(stop)
+        row.addView(stopButton)
         addView(row)
         answer.setTextColor(context.getColor(R.color.pill_text))
         answer.textSize = 14f
@@ -276,6 +308,34 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         addView(answer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         contentDescription = "VoxAI"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        applyPalette(initialPalette())
+    }
+
+    fun applyPalette(next: VoxPalette) {
+        palette = next
+        background = rounded(next.pill, 32)
+        transcript.setTextColor(next.onPill)
+        meta.setTextColor(next.pillMuted)
+        answer.setTextColor(next.onAnswer)
+        answer.background = rounded(next.answer, 18)
+        stopButton.setTextColor(next.onStop)
+        stopButton.background = rounded(next.stop, 20)
+        progress.progressTintList = ColorStateList.valueOf(next.warning)
+        progress.progressBackgroundTintList = ColorStateList.valueOf(next.answer)
+        waveform.idleColor = next.waveIdle
+        waveform.activeColor = next.waveActive
+        waveform.activeAltColor = next.waveActiveAlt
+        waveform.invalidate()
+    }
+
+    private fun initialPalette(): VoxPalette {
+        val dark = ThemeStore(context).current().resolveDark(isSystemDark(context.resources.configuration.uiMode))
+        return if (dark) VoxPalettes.dark else VoxPalettes.light
+    }
+
+    private fun rounded(color: Int, radiusDp: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
     }
 
     fun render(state: VoxUiState) {
@@ -306,8 +366,10 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     }
 
     fun flash() {
-        setBackgroundColor(context.getColor(R.color.stop_red))
-        postDelayed({ background = context.getDrawable(R.drawable.bg_pill) }, 180)
+        transcript.setTextColor(palette.onStop)
+        meta.setTextColor(palette.onStop)
+        background = rounded(palette.stop, 32)
+        postDelayed({ applyPalette(palette) }, 180)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -367,18 +429,23 @@ private class FeedbackView(context: android.content.Context) : View(context) {
         if (now < flashUntil) {
             val alpha = ((flashUntil - now) / 220f).coerceIn(0f, 1f)
             fill.style = Paint.Style.FILL
-            fill.color = Color.argb((alpha * 120).toInt(), 229, 72, 77)
+            fill.color = fade(FeedbackMarks.LOCATE_RING, (alpha * 120).toInt())
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
         }
         ripples.removeAll { now - it.start > 520 }
         for (ripple in ripples) {
             val t = ((now - ripple.start) / 520f).coerceIn(0f, 1f)
             val radius = dp(12) + dp(36) * t
+            val alpha = ((1f - t) * 255).toInt()
             fill.style = Paint.Style.FILL
-            fill.color = Color.argb(((1f - t) * 90).toInt(), 47, 107, 255)
+            fill.color = fade(FeedbackMarks.TAP_FILL, ((1f - t) * 90).toInt())
             canvas.drawCircle(ripple.x, ripple.y, radius, fill)
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeWidth = dp(5.5f)
+            stroke.color = fade(FeedbackMarks.HALO, alpha)
+            canvas.drawCircle(ripple.x, ripple.y, radius, stroke)
             stroke.strokeWidth = dp(2.5f)
-            stroke.color = Color.argb(((1f - t) * 255).toInt(), 255, 255, 255)
+            stroke.color = fade(FeedbackMarks.TAP_STROKE, alpha)
             canvas.drawCircle(ripple.x, ripple.y, radius, stroke)
         }
         notes.removeAll { now - it.start > 4000 }
@@ -387,8 +454,12 @@ private class FeedbackView(context: android.content.Context) : View(context) {
             val cx = rect.centerX()
             val cy = rect.centerY()
             val radius = maxOf(rect.width(), rect.height()) / 2f + dp(8)
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeWidth = dp(6.5f)
+            stroke.color = FeedbackMarks.HALO
+            canvas.drawCircle(cx, cy, radius, stroke)
             stroke.strokeWidth = dp(3.5f)
-            stroke.color = Color.parseColor("#FF2D2D")
+            stroke.color = FeedbackMarks.LOCATE_RING
             canvas.drawCircle(cx, cy, radius, stroke)
             drawArrow(canvas, cx, rect.top, radius)
         }
@@ -399,8 +470,13 @@ private class FeedbackView(context: android.content.Context) : View(context) {
         val placeAbove = top - radius > dp(48)
         val tipY = if (placeAbove) top - dp(10) else top + radius * 2 + dp(28)
         val baseY = if (placeAbove) tipY - dp(28) else tipY + dp(28)
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dp(7f)
+        stroke.color = FeedbackMarks.HALO
+        canvas.drawLine(cx, baseY, cx, tipY, stroke)
         stroke.strokeWidth = dp(3f)
-        stroke.color = Color.parseColor("#FFD84A")
+        stroke.color = FeedbackMarks.ARROW
         canvas.drawLine(cx, baseY, cx, tipY, stroke)
         arrow.reset()
         if (placeAbove) {
@@ -413,9 +489,18 @@ private class FeedbackView(context: android.content.Context) : View(context) {
             arrow.lineTo(cx + dp(8), tipY + dp(14))
         }
         arrow.close()
+        stroke.strokeJoin = Paint.Join.ROUND
+        stroke.strokeWidth = dp(4f)
+        stroke.color = FeedbackMarks.HALO
+        canvas.drawPath(arrow, stroke)
         fill.style = Paint.Style.FILL
-        fill.color = Color.parseColor("#FFD84A")
+        fill.color = FeedbackMarks.ARROW
         canvas.drawPath(arrow, fill)
+    }
+
+    private fun fade(color: Int, alpha: Int): Int {
+        val channel = alpha.coerceIn(0, 255)
+        return (color and 0x00FFFFFF) or (channel shl 24)
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density

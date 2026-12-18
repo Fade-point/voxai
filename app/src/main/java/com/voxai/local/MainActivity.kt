@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,8 +22,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
 import com.voxai.local.core.model.ModelKind
+import com.voxai.local.core.theme.ThemeMode
+import com.voxai.local.core.theme.VoxPalettes
+import com.voxai.local.core.theme.isSystemDark
 import com.voxai.local.data.OnboardingStore
+import com.voxai.local.data.ThemeStore
 import com.voxai.local.ui.HomeActions
 import com.voxai.local.ui.VoxHome
 import com.voxai.local.ui.VoxModels
@@ -34,20 +41,22 @@ import com.voxai.local.ui.theme.VoxTheme
 /**
  * Setup, home, and model screens.
  *
- * Fold changes are listed in `configChanges`, so this activity is not recreated
- * when the phone folds. [onConfigurationChanged] bumps a tick that recomputes
- * the pane mode. Listening is started on [com.voxai.local.runtime.VoxRuntime],
- * not stored in this activity.
+ * Fold and night-mode changes are listed in `configChanges`, so this activity is not
+ * recreated when the phone folds or the system theme changes. [onConfigurationChanged]
+ * bumps a tick that recomputes the pane mode and the system night bit. Listening is
+ * started on [com.voxai.local.runtime.VoxRuntime], not stored in this activity.
  */
 class MainActivity : ComponentActivity() {
     private val runtime by lazy { (application as VoxApp).runtime }
     private val store by lazy { OnboardingStore(this) }
+    private val themeStore by lazy { ThemeStore(this) }
     private var pendingKind: ModelKind? = null
     private var expectedHash: String = ""
     private val configTick = mutableIntStateOf(0)
     private var showModels by mutableStateOf(false)
     private var guideDone by mutableStateOf(false)
     private var step by mutableIntStateOf(0)
+    private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         val kind = pendingKind
@@ -63,12 +72,27 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         guideDone = store.isDone()
+        themeMode = themeStore.current()
+        paintWindow(themeMode.resolveDark(isSystemDark(resources.configuration.uiMode)))
         setContent {
+            val context = LocalContext.current
+            val configurationTick = configTick.intValue
+            val systemDark = remember(configurationTick) {
+                isSystemDark(context.resources.configuration.uiMode)
+            }
             val state by runtime.state.collectAsState()
-            val posture = rememberFoldDecision(configTick.intValue)
+            val posture = rememberFoldDecision(configurationTick)
             val revision = state.modelsRevision
             val snapshot = remember(revision) { runtime.snapshot() }
-            VoxTheme {
+            DisposableEffect(themeStore) {
+                val stop = themeStore.listen { themeMode = it }
+                onDispose { stop() }
+            }
+            val onTheme: (ThemeMode) -> Unit = { selected ->
+                themeStore.update(selected)
+                themeMode = selected
+            }
+            VoxTheme(mode = themeMode, systemDark = systemDark) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                     when {
                         !guideDone -> VoxOnboarding(
@@ -83,6 +107,8 @@ class MainActivity : ComponentActivity() {
                             onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
                             onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
                             onPermissions = { askPermissions() },
+                            themeMode = themeMode,
+                            onTheme = onTheme,
                         )
                         showModels -> VoxModels(
                             snapshot = snapshot,
@@ -95,6 +121,8 @@ class MainActivity : ComponentActivity() {
                             },
                             onDelete = { runtime.deleteModel(it) },
                             onBack = { showModels = false },
+                            themeMode = themeMode,
+                            onTheme = onTheme,
                         )
                         else -> VoxHome(
                             state = state,
@@ -116,6 +144,8 @@ class MainActivity : ComponentActivity() {
                                     guideDone = false
                                 },
                             ),
+                            themeMode = themeMode,
+                            onTheme = onTheme,
                         )
                     }
                 }
@@ -131,6 +161,14 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         configTick.intValue++
+    }
+
+    private fun paintWindow(dark: Boolean) {
+        val background = if (dark) VoxPalettes.dark.background else VoxPalettes.light.background
+        window.decorView.setBackgroundColor(background)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
     }
 
     private fun askPermissions() {

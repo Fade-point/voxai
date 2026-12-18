@@ -21,15 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +34,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -58,7 +54,13 @@ import com.voxai.local.core.fold.HingeState
 import com.voxai.local.core.fold.PaneMode
 import com.voxai.local.core.fold.Posture
 import com.voxai.local.core.model.ModelKind
+import com.voxai.local.core.theme.ThemeMode
 import com.voxai.local.data.ModelSnapshot
+import com.voxai.local.ui.theme.ThemeSelector
+import com.voxai.local.ui.theme.VoxOutlinedButton
+import com.voxai.local.ui.theme.VoxPrimaryButton
+import com.voxai.local.ui.theme.VoxTextButton
+import com.voxai.local.ui.theme.voxFieldColors
 
 /** Callbacks from the home screen into [com.voxai.local.MainActivity]. */
 data class HomeActions(
@@ -110,15 +112,21 @@ fun FoldDecision.describe(): String = when (paneMode) {
 
 /**
  * Home screen. One column on the cover, two panes unfolded or in book posture,
- * and a vertical split in tabletop posture.
+ * and a vertical split in tabletop posture. The theme control is on every layout.
  */
 @Composable
-fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
+fun VoxHome(
+    state: VoxUiState,
+    posture: FoldDecision,
+    actions: HomeActions,
+    themeMode: ThemeMode,
+    onTheme: (ThemeMode) -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(scheme.surface, scheme.surfaceContainerLow))),
+            .background(Brush.verticalGradient(listOf(scheme.background, scheme.surfaceContainerLow))),
     ) {
         when (posture.paneMode) {
             PaneMode.SINGLE -> Column(
@@ -129,6 +137,7 @@ fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Header(posture)
+                ThemeCard(themeMode, onTheme)
                 ListenCard(state, actions)
                 CommandCard(actions)
                 StatusCard(state, actions)
@@ -158,6 +167,7 @@ fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    ThemeCard(themeMode, onTheme)
                     StatusCard(state, actions)
                     SafetyCard()
                 }
@@ -171,6 +181,7 @@ fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Header(posture)
+                    ThemeCard(themeMode, onTheme)
                     StatusCard(state, actions)
                 }
                 Spacer(Modifier.height(28.dp))
@@ -191,18 +202,27 @@ fun VoxHome(state: VoxUiState, posture: FoldDecision, actions: HomeActions) {
 
 @Composable
 private fun Header(posture: FoldDecision) {
+    val scheme = MaterialTheme.colorScheme
     Column {
-        Text("VoxAI", style = MaterialTheme.typography.headlineLarge)
+        Text("VoxAI", style = MaterialTheme.typography.headlineLarge, color = scheme.onSurface)
         Text(
             "On this phone · ${posture.describe()}",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = scheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
+private fun ThemeCard(mode: ThemeMode, onTheme: (ThemeMode) -> Unit) {
+    SoftCard {
+        ThemeSelector(mode = mode, onSelect = onTheme)
+    }
+}
+
+@Composable
 private fun ListenCard(state: VoxUiState, actions: HomeActions) {
+    val scheme = MaterialTheme.colorScheme
     val scale by animateFloatAsState(
         targetValue = if (state.listening) 1.03f else 1f,
         animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
@@ -212,51 +232,77 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
         Text(
             if (state.listening) "Listening" else "Ready when you are",
             style = MaterialTheme.typography.titleLarge,
+            color = scheme.onSurface,
         )
         if (state.partial.isNotBlank() || state.transcript.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(state.partial.ifBlank { state.transcript }, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                state.partial.ifBlank { state.transcript },
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onSurface,
+            )
         }
         if (state.latencyLabel.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(state.latencyLabel, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(
+                state.latencyLabel,
+                color = scheme.onPrimaryContainer,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .background(scheme.primaryContainer, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
         if (state.status.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(state.status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(state.status, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
         if (state.confirming) {
             Spacer(Modifier.height(10.dp))
-            Text(state.confirmBanner, color = MaterialTheme.colorScheme.tertiary)
+            Text(
+                state.confirmBanner,
+                color = scheme.onTertiaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(scheme.tertiaryContainer, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(progress = { state.confirmFraction }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                progress = { state.confirmFraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = scheme.primary,
+                trackColor = scheme.surfaceContainerHighest,
+            )
         }
         if (state.answer.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            Text(state.answer, style = MaterialTheme.typography.bodyLarge)
+            Text(state.answer, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
         }
         Spacer(Modifier.height(14.dp))
-        Button(
+        VoxPrimaryButton(
+            text = if (state.listening) "Stop listening" else "Listen",
             onClick = actions.onToggleListen,
             modifier = Modifier.fillMaxWidth().scale(scale),
             shape = RoundedCornerShape(24.dp),
-        ) {
-            Text(if (state.listening) "Stop listening" else "Listen")
-        }
+        )
     }
 }
 
 @Composable
 private fun CommandCard(actions: HomeActions) {
+    val scheme = MaterialTheme.colorScheme
     var draft by rememberSaveable { mutableStateOf("") }
     SoftCard {
-        Text("Try a command", style = MaterialTheme.typography.titleMedium)
+        Text("Try a command", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = draft,
             onValueChange = { draft = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("open Clock, scroll down, where is search") },
+            placeholder = { Text("open Clock, scroll down, where is search", color = scheme.onSurfaceVariant) },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = {
@@ -266,9 +312,11 @@ private fun CommandCard(actions: HomeActions) {
                 }
             }),
             shape = RoundedCornerShape(18.dp),
+            colors = voxFieldColors(),
         )
         Spacer(Modifier.height(8.dp))
-        Button(
+        VoxPrimaryButton(
+            text = "Run",
             onClick = {
                 if (draft.isNotBlank()) {
                     actions.onSubmit(draft)
@@ -277,14 +325,15 @@ private fun CommandCard(actions: HomeActions) {
             },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-        ) { Text("Run") }
+        )
     }
 }
 
 @Composable
 private fun StatusCard(state: VoxUiState, actions: HomeActions) {
+    val scheme = MaterialTheme.colorScheme
     SoftCard {
-        Text("On device", style = MaterialTheme.typography.titleMedium)
+        Text("On device", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Spacer(Modifier.height(8.dp))
         StatusLine("Speech", state.sttLine)
         StatusLine("Vision", state.modelLine)
@@ -295,43 +344,59 @@ private fun StatusCard(state: VoxUiState, actions: HomeActions) {
         StatusLine("Overlay", if (state.overlayGranted) "Allowed" else "Optional")
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!state.accessibilityOn) TextButton(onClick = actions.onAccessibility) { Text("Accessibility") }
-            if (!state.micGranted) TextButton(onClick = actions.onPermissions) { Text("Microphone") }
+            if (!state.accessibilityOn) VoxTextButton("Accessibility", actions.onAccessibility)
+            if (!state.micGranted) VoxTextButton("Microphone", actions.onPermissions)
         }
-        TextButton(onClick = actions.onOpenModels) { Text("Local models") }
-        TextButton(onClick = actions.onOverlay) { Text("Overlay permission") }
-        TextButton(onClick = actions.onBrightness) { Text("Allow brightness") }
-        TextButton(onClick = actions.onRestricted) { Text("Restricted settings") }
-        TextButton(onClick = actions.onResetGuide) { Text("Show setup again") }
+        VoxTextButton("Local models", actions.onOpenModels)
+        VoxTextButton("Overlay permission", actions.onOverlay)
+        VoxTextButton("Allow brightness", actions.onBrightness)
+        VoxTextButton("Restricted settings", actions.onRestricted)
+        VoxTextButton("Show setup again", actions.onResetGuide)
     }
 }
 
 @Composable
 private fun StatusLine(label: String, value: String) {
+    val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(label, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.width(12.dp))
-        Text(value, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+        Text(
+            value,
+            color = scheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
 @Composable
 private fun SafetyCard() {
+    val scheme = MaterialTheme.colorScheme
     SoftCard {
-        Text("Safety", style = MaterialTheme.typography.titleMedium)
+        Text("Safety", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Spacer(Modifier.height(6.dp))
         Text(
             "Payments, banking, wallets, passwords, PINs, and OTP fields are never touched. Send, post, delete, and submit wait five seconds. Say stop, tap Stop, or touch the screen to cancel. Say go to continue.",
             style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurface,
         )
     }
 }
 
 @Composable
 private fun SoftCard(content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Card(
         shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        colors = CardDefaults.cardColors(
+            containerColor = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface,
+            disabledContainerColor = scheme.surfaceVariant,
+            disabledContentColor = scheme.onSurface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(18.dp), content = { content() })
     }
@@ -385,49 +450,63 @@ fun VoxOnboarding(
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
     onPermissions: () -> Unit,
+    themeMode: ThemeMode,
+    onTheme: (ThemeMode) -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val page = guide[step.coerceIn(0, guide.lastIndex)]
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(scheme.background)
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
     ) {
-        Text("Setup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(progress = { (step + 1f) / guide.size }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(22.dp))
-        Text(page.title, style = MaterialTheme.typography.headlineSmall)
+        Text("Setup", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
         Spacer(Modifier.height(12.dp))
-        Text(page.body, style = MaterialTheme.typography.bodyLarge)
+        ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
+        Spacer(Modifier.height(16.dp))
+        LinearProgressIndicator(
+            progress = { (step + 1f) / guide.size },
+            modifier = Modifier.fillMaxWidth(),
+            color = scheme.primary,
+            trackColor = scheme.surfaceContainerHighest,
+        )
+        Spacer(Modifier.height(22.dp))
+        Text(page.title, style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        Spacer(Modifier.height(12.dp))
+        Text(page.body, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
         Spacer(Modifier.height(18.dp))
         when (step) {
-            1 -> Button(onClick = onRestricted, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Text("Open app info")
-            }
-            2 -> {
-                Button(onClick = onAccessibility, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                    Text(if (state.accessibilityOn) "Accessibility is on" else "Open accessibility")
-                }
-            }
-            3 -> Button(onClick = onOverlay, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Text(if (state.overlayGranted) "Overlay allowed" else "Allow overlay")
-            }
-            4, 5 -> Button(onClick = onPermissions, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Text(if (state.micGranted) "Microphone allowed" else "Allow microphone and notifications")
-            }
+            1 -> VoxPrimaryButton(
+                text = "Open app info",
+                onClick = onRestricted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            2 -> VoxPrimaryButton(
+                text = if (state.accessibilityOn) "Accessibility is on" else "Open accessibility",
+                onClick = onAccessibility,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            3 -> VoxPrimaryButton(
+                text = if (state.overlayGranted) "Overlay allowed" else "Allow overlay",
+                onClick = onOverlay,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            4, 5 -> VoxPrimaryButton(
+                text = if (state.micGranted) "Microphone allowed" else "Allow microphone and notifications",
+                onClick = onPermissions,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Spacer(Modifier.height(12.dp))
-        Button(
+        VoxPrimaryButton(
+            text = if (step == guide.lastIndex) "Start using VoxAI" else "Continue",
             onClick = { if (step == guide.lastIndex) onFinish() else onStep(step + 1) },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-        ) {
-            Text(if (step == guide.lastIndex) "Start using VoxAI" else "Continue")
-        }
+        )
         if (step > 0) {
-            TextButton(onClick = { onStep(step - 1) }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+            VoxTextButton("Back", { onStep(step - 1) }, Modifier.fillMaxWidth())
         }
     }
 }
@@ -446,29 +525,35 @@ fun VoxModels(
     onImport: (ModelKind, String) -> Unit,
     onDelete: (ModelKind) -> Unit,
     onBack: () -> Unit,
+    themeMode: ThemeMode,
+    onTheme: (ThemeMode) -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     var expected by rememberSaveable { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(scheme.background)
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Local models", style = MaterialTheme.typography.headlineSmall)
-        Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Local models", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        Text(note, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
         OutlinedTextField(
             value = expected,
             onValueChange = { expected = it.trim() },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Optional SHA-256") },
+            label = { Text("Optional SHA-256", color = scheme.onSurfaceVariant) },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
             singleLine = true,
             shape = RoundedCornerShape(18.dp),
+            colors = voxFieldColors(),
         )
         snapshot.rows.forEach { row ->
             SoftCard {
-                Text(row.title, style = MaterialTheme.typography.titleMedium)
+                Text(row.title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 Text(
                     if (row.trusted) {
                         "${row.bytes / 1_000_000} MB · ${row.sha256.take(12)}"
@@ -478,24 +563,27 @@ fun VoxModels(
                         "Not imported"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    VoxPrimaryButton(
+                        text = "Import",
                         onClick = { onImport(row.kind, expected) },
                         enabled = !importing,
                         shape = RoundedCornerShape(16.dp),
-                    ) { Text("Import") }
+                    )
                     if (row.present) {
-                        OutlinedButton(onClick = { onDelete(row.kind) }, shape = RoundedCornerShape(16.dp)) {
-                            Text("Remove")
-                        }
+                        VoxOutlinedButton(
+                            text = "Remove",
+                            onClick = { onDelete(row.kind) },
+                            shape = RoundedCornerShape(16.dp),
+                        )
                     }
                 }
             }
         }
-        TextButton(onClick = onBack) { Text("Back") }
+        VoxTextButton("Back", onBack)
     }
 }
 

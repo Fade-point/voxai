@@ -10,13 +10,24 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-18
+
+Dark-mode contrast and an on-device theme switch. `versionCode=3`.
+
 ### Added
 
-- `version.properties` is now the single source of truth for `versionName` and `versionCode`. The shipped values stay `1.1.0` and `2`.
+- Bright, Dark, and System theme control on the cover screen, the unfolded inner screen, setup, and local models. The choice is stored in `voxai_prefs` and follows the phone when set to System.
+- `version.properties` is the single source of truth for `versionName` and `versionCode`.
 - `scripts/release-checksums.sh` generates and verifies `SHA256SUMS.txt` for `VoxAI-v<version>-arm64-v8a.apk`.
 - Developer documentation: `ARCHITECTURE.md`, `SECURITY.md`, and `CONTRIBUTING.md`.
 - KDoc on the public Kotlin API and Doxygen-style comments on `app/src/main/cpp/vox_runtime.cpp`.
 - Obtainium setup for the public GitHub repository. Stable releases publish `VoxAI-v<version>-arm64-v8a.apk` and `SHA256SUMS.txt`. No personal access token is required.
+
+### Fixed
+
+- Dark surfaces no longer draw black text. Cards, fields, buttons, the pill, and the answer card use Material 3 foreground roles. Dynamic color is repaired when a pairing is below 4.5:1 for text or 3:1 for controls, and the static light and dark palettes are the fallback.
+- The tap ring and the locate arrow keep a dark halo so they stay visible on light screens.
+- Stop from the pill, a spoken "stop" or "cancel", the notification action, the Quick Settings tile, or the in-app button ends the session and stays idle. Cancelling the recognizer no longer counts as an error that flashes red and starts listening again. The microphone service is not sticky.
 
 ### Security
 
@@ -54,6 +65,7 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/Fade-point/voxai/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Fade-point/voxai/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Fade-point/voxai/releases/tag/v1.0.0

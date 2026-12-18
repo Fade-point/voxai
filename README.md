@@ -2,9 +2,9 @@
 
 VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. The app does not declare a network permission and does not upload audio, pixels, or prompts.
 
-Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.1.0 · `versionCode` 2
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.1.1 · `versionCode` 3
 
-The current release is tagged [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.1.1` (`versionCode` 3). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## What it does
 
@@ -18,7 +18,7 @@ Speech uses Fluid Speech Pro through sherpa-onnx 2.0.4 when the four ONNX/token 
 
 ## Galaxy Z Fold 8
 
-Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smallestScreenSize|screenLayout|orientation` in `configChanges`, and the listening session lives in `VoxApp` plus `VoxSessionService`, so folding does not drop the listener.
+Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smallestScreenSize|screenLayout|orientation|uiMode` in `configChanges`, and the listening session lives in `VoxApp` plus `VoxSessionService`, so folding or a theme change does not drop the listener.
 
 | Posture | Hardware target | Layout |
 | --- | --- | --- |
@@ -29,7 +29,9 @@ Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smalle
 
 `FoldLayout` in `core/` is the pure decision. `rememberFoldDecision` in `VoxScreens.kt` feeds it the live `WindowInfoTracker` hinge and the current width and height in dp.
 
-The accessibility service draws a dark pill at the top center: a cyan waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move the pill. Stop flashes the screen red. A separate click-through overlay draws a blue circle with a white border when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping. The Quick Settings tile (`VoxTileService`) starts or stops listening.
+The home screen, setup, and local models include a Bright / Dark / System control. System follows the phone. The choice is stored in `voxai_prefs` on the device.
+
+The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, and Stop. Drag the text area to move the pill. Stop, a spoken "stop", the notification action, the Quick Settings tile, and the in-app Stop button all end the session and leave the pill idle. They do not flash the screen red and they do not start listening again. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
 
 ## Module map
 
@@ -71,7 +73,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew test verifyNoForbiddenPermissions assembleRelease
 ```
 
-- `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`).
+- `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`, `ThemeContrastTest`, `ListenSessionTest`).
 - `verifyNoForbiddenPermissions` fails the build if the merged release manifest or the app sources gain a network permission or a banned client. `assembleRelease` depends on it.
 - `assembleRelease` also runs `buildLlamaAndroid` (`scripts/build-llama-android.sh`) before CMake links `libvoxruntime.so`.
 

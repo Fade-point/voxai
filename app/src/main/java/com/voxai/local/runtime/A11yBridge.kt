@@ -32,7 +32,7 @@ interface A11yBridge {
     fun scroll(direction: ScrollDirection): Boolean
     /** Draw the "where is" marker. Does not click. */
     fun annotate(bounds: RectI)
-    /** Red flash used when the session stops. */
+    /** Full-screen red flash. User stop does not call this. */
     fun flash()
     /** Package of the active window, or empty when there is no root. */
     fun currentPackage(): String

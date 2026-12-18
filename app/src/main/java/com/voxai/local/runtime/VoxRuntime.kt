@@ -102,6 +102,8 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     private var plan = ResourcePlan(RamTier.GB_12, 4, 3072, 3584, 2, true)
     private var modelsChecked = false
     private val sessionEpoch = AtomicInteger(0)
+    @Volatile private var listenWanted = false
+    private var commandEpoch = 0
 
     init {
         scope.launch(Dispatchers.Default) {
@@ -141,18 +143,27 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         state.update { it.copy(accessibilityOn = connected) }
     }
 
+    /** True only after [startListening] and until [stopListening]. A sticky service restart must not treat this as true. */
+    fun listeningRequested(): Boolean = listenWanted
+
     /** Start the microphone foreground service, or ask for the permission first. */
     fun startListening() {
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             state.update { it.copy(status = "Allow the microphone to listen.") }
             return
         }
+        listenWanted = true
         val intent = Intent(app, VoxSessionService::class.java).setAction(VoxSessionService.ACTION_LISTEN)
         ContextCompat.startForegroundService(app, intent)
     }
 
     /** Called by the session service once it is in the foreground. */
     fun onSessionReady(host: SessionHost, controller: SpeechController) {
+        if (!listenWanted) {
+            controller.stop()
+            host.shutdown()
+            return
+        }
         nativeRuntime.clearStop()
         session = host
         speech = controller
@@ -172,9 +183,11 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /**
      * End the session, cancel a countdown, and invalidate in-flight vision.
-     * Safe to call from the pill, the notification, the tile, or an abort phrase.
+     * Safe to call from the pill, the notification, the tile, the in-app button, or an abort phrase.
+     * Does not flash the screen. Late recognizer callbacks cannot start listening again.
      */
     fun stopListening() {
+        listenWanted = false
         sessionEpoch.incrementAndGet()
         nativeRuntime.requestStop()
         cancelConfirmation(flash = false)
@@ -186,13 +199,13 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         session = null
         controller?.stop()
         host?.shutdown()
-        flash()
         state.update {
             it.copy(
                 listening = false,
                 partial = "",
                 confirming = false,
                 confirmBanner = "",
+                confirmFraction = 0f,
                 status = "Stopped",
             )
         }
@@ -206,8 +219,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         cancelConfirmation(flash = false)
         executing = false
         vision.reset()
-        flash()
-        state.update { it.copy(status = "Stopped", confirming = false, confirmBanner = "") }
+        state.update { it.copy(status = "Stopped", confirming = false, confirmBanner = "", confirmFraction = 0f) }
         SafeLog.code("abort.touch")
     }
 
@@ -259,6 +271,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Partial speech. An abort phrase stops the session before it is shown as a command. */
     override fun onPartial(text: String) {
+        if (!listenWanted) return
         if (KillSwitch.isAbort(text)) {
             stopListening()
             return
@@ -268,6 +281,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Finished utterance. Stored as the transcript and submitted to the planner. */
     override fun onFinal(text: String) {
+        if (!listenWanted) return
         val clean = text.trim()
         if (clean.isEmpty()) return
         state.update { it.copy(transcript = clean, partial = "") }
@@ -276,6 +290,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Recognizer error. Only a missing microphone permission changes the status line. */
     override fun onErrorCode(code: Int) {
+        if (!listenWanted) return
         SafeLog.code("stt.$code")
         if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             state.update { it.copy(status = "Microphone permission is needed.") }
@@ -300,6 +315,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
      * Used for typed commands and for final speech. Stop and "go" are handled here.
      */
     fun submitUtterance(text: String) {
+        commandEpoch = sessionEpoch.get()
         nativeRuntime.clearStop()
         val heard = SystemClock.elapsedRealtime()
         val armed = confirmState.phase == ConfirmState.Phase.ARMED
@@ -325,10 +341,16 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     }
 
     private fun launch(route: Route, routeMs: Long, alreadyConfirmed: Boolean) {
-        scope.launch { execute(route, routeMs, alreadyConfirmed) }
+        val epoch = sessionEpoch.get()
+        commandEpoch = epoch
+        scope.launch {
+            if (epoch != sessionEpoch.get()) return@launch
+            execute(route, routeMs, alreadyConfirmed)
+        }
     }
 
     private suspend fun execute(route: Route, routeMs: Long, alreadyConfirmed: Boolean) {
+        if (sessionEpoch.get() != commandEpoch) return
         executing = true
         val started = SystemClock.elapsedRealtime()
         try {
@@ -710,6 +732,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     }
 
     private fun deliver(status: String, answer: String?, routeMs: Long, actionStarted: Long, answered: Boolean) {
+        if (sessionEpoch.get() != commandEpoch) return
         val actionMs = (SystemClock.elapsedRealtime() - actionStarted).coerceAtLeast(0)
         val label = LatencyReport(routeMs.coerceAtLeast(0), actionMs, answered).label()
         state.update {
@@ -730,9 +753,11 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         confirmState = machine.reduce(machine.idle(), ConfirmationMachine.Event.Arm(label, now))
         pushConfirm()
         speech?.speak(confirmState.banner)
+        val epoch = sessionEpoch.get()
         ticker = scope.launch {
             while (true) {
                 delay(100)
+                if (epoch != sessionEpoch.get()) return@launch
                 confirmState = machine.reduce(confirmState, ConfirmationMachine.Event.Tick(SystemClock.elapsedRealtime()))
                 if (confirmState.phase == ConfirmState.Phase.COMMITTED) {
                     val job = pending

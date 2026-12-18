@@ -27,11 +27,25 @@ class VoxSessionService : Service(), SessionHost {
     /** Started service. Nothing binds to it. */
     override fun onBind(intent: Intent?): IBinder? = null
 
-    /** Enter the foreground, then hand the [SpeechController] to the runtime. */
+    /**
+     * Enter the foreground, then hand the [SpeechController] to the runtime.
+     * Returns [START_NOT_STICKY] so a user stop is not recreated with a null intent.
+     */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null || intent.action == ACTION_STOP || !runtime.listeningRequested()) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            } catch (_: Exception) {
+                SafeLog.code("fgs.stop")
+            }
             runtime.stopListening()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
             return START_NOT_STICKY
         }
         try {
@@ -42,12 +56,13 @@ class VoxSessionService : Service(), SessionHost {
             )
         } catch (_: SecurityException) {
             SafeLog.code("fgs.denied")
+            runtime.stopListening()
             stopSelf()
             return START_NOT_STICKY
         }
         if (speech == null) speech = SpeechController(this, runtime)
         runtime.onSessionReady(this, speech!!)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     /** Leave the foreground and stop. Called by the runtime on user stop. */
