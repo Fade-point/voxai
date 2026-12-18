@@ -6,11 +6,18 @@ import com.voxai.local.core.safety.ActionRisk
 import com.voxai.local.core.safety.KillSwitch
 import com.voxai.local.core.safety.SafetyGuard
 
+/** Utterance plus whether a five-second countdown is already armed. */
 data class PlannerInput(
     val utterance: String,
     val confirmationArmed: Boolean,
 )
 
+/**
+ * What the runtime should do with one utterance.
+ *
+ * [Abort] stops the session. [ConfirmNow] runs the armed action immediately.
+ * [Reject] is spoken and not executed. [Run] is ready for the matching layer.
+ */
 sealed class Plan {
     data object Abort : Plan()
     data object ConfirmNow : Plan()
@@ -22,10 +29,18 @@ sealed class Plan {
     ) : Plan()
 }
 
+/**
+ * Single entry for spoken and typed text.
+ *
+ * Stop and cancel abort before routing. "Go" during a countdown commits it.
+ * Any other utterance while armed cancels the pending action and is planned fresh.
+ * Utterances longer than [MAX_UTTERANCE] are rejected.
+ */
 class CommandPlanner(
     private val router: CommandRouter = CommandRouter(),
     private val safety: SafetyGuard = SafetyGuard(),
 ) {
+    /** Route, then apply [SafetyGuard]. A [ActionRisk.BLOCK] command becomes [Plan.Reject]. */
     fun plan(input: PlannerInput): Plan {
         if (input.utterance.length > MAX_UTTERANCE) {
             return Plan.Reject("That was too long to run safely.")

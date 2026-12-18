@@ -4,6 +4,7 @@ import com.voxai.local.core.safety.ActionRisk
 import com.voxai.local.core.safety.SafetyGuard
 import com.voxai.local.core.text.Utterance
 
+/** Result of a tree search. [Blocked] must not fall through to a gesture. */
 sealed class TreeMatch {
     data class Click(val node: UiNode) : TreeMatch()
     data class FocusText(val node: UiNode) : TreeMatch()
@@ -13,9 +14,18 @@ sealed class TreeMatch {
     data class Blocked(val reason: String) : TreeMatch()
 }
 
+/**
+ * Finds a control in an [UiNode] snapshot.
+ *
+ * Scores at or above [MATCH_THRESHOLD] (60) compete. Two different centers
+ * with the same best score are ambiguous and are not clicked. A text node
+ * that is not itself clickable can resolve to a clickable ancestor that
+ * contains its center.
+ */
 class UiTreeMatcher(
     private val safety: SafetyGuard = SafetyGuard(),
 ) {
+    /** Best clickable control for [query], or none, ambiguous, or blocked. */
     fun matchClick(roots: List<UiNode>, query: String): TreeMatch {
         val winner = best(roots, query) ?: return TreeMatch.None("not found")
         if (winner is Selection.Ambiguous) return TreeMatch.None("ambiguous")
@@ -27,6 +37,7 @@ class UiTreeMatcher(
         return TreeMatch.Click(target)
     }
 
+    /** Node to highlight for "where is". Does not require the node to be clickable. */
     fun matchAnnotate(roots: List<UiNode>, query: String): TreeMatch {
         val winner = best(roots, query) ?: return TreeMatch.None("not found")
         if (winner is Selection.Ambiguous) return TreeMatch.None("ambiguous")
@@ -35,6 +46,10 @@ class UiTreeMatcher(
         return TreeMatch.Annotate(node)
     }
 
+    /**
+     * Editable field for typing. A null [query] uses the focused field, else the first.
+     * Password fields are [TreeMatch.Blocked] and are never returned as a focus target.
+     */
     fun matchEdit(roots: List<UiNode>, query: String?): TreeMatch {
         val candidates = flatten(roots).map { it.node }.filter { it.editable && it.enabled }
         if (candidates.isEmpty()) return TreeMatch.None("no editable field")
@@ -54,6 +69,7 @@ class UiTreeMatcher(
         return TreeMatch.FocusText(node)
     }
 
+    /** Up to [MAX_READ_LINES] distinct non-password text lines, in tree order. */
     fun read(roots: List<UiNode>): TreeMatch.Read {
         val lines = flatten(roots)
             .map { it.node }
@@ -64,6 +80,7 @@ class UiTreeMatcher(
         return TreeMatch.Read(lines)
     }
 
+    /** Smallest node whose bounds contain the pixel. Used to re-check a vision tap. */
     fun hitTest(roots: List<UiNode>, x: Int, y: Int): UiNode? {
         return flatten(roots)
             .map { it.node }

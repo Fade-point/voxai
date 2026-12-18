@@ -32,6 +32,14 @@ import com.voxai.local.ui.VoxUiState
 import kotlin.math.abs
 import kotlin.math.sin
 
+/**
+ * Pill and click-through feedback drawn as accessibility overlays.
+ *
+ * The pill is touchable and starts centered under the status bar. Dragging the
+ * transcript past touch slop pins it. The feedback window is not touchable:
+ * tap ripples and "where is" markers do not steal touches from the app below.
+ * Bright and Dark palettes recolor the pill without moving it or stopping listening.
+ */
 class OverlayController(private val service: AccessibilityService) {
     private val windowManager = service.getSystemService(WindowManager::class.java)
     private val pill = PillView(service)
@@ -48,12 +56,14 @@ class OverlayController(private val service: AccessibilityService) {
     private var lastState: VoxUiState? = null
     private val themeStore = ThemeStore(service)
     private var stopThemeListen: (() -> Unit)? = null
+    /** Invoked by the pill Stop button. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
 
     init {
         stopThemeListen = themeStore.listen { applyTheme() }
     }
 
+    /** Add the feedback window, then the pill. Safe to call once. */
     fun attach() {
         if (attached) return
         pill.onStop = { onStop?.invoke() }
@@ -65,6 +75,7 @@ class OverlayController(private val service: AccessibilityService) {
         pill.viewTreeObserver.addOnGlobalLayoutListener { centerIfNeeded() }
     }
 
+    /** Remove both windows and stop watching the theme preference. */
     fun detach() {
         stopThemeListen?.invoke()
         stopThemeListen = null
@@ -74,6 +85,7 @@ class OverlayController(private val service: AccessibilityService) {
         attached = false
     }
 
+    /** Push listening, transcript, confirm, and answer state into the pill. */
     fun render(state: VoxUiState) {
         lastState = state
         if (!attached) return
@@ -85,6 +97,7 @@ class OverlayController(private val service: AccessibilityService) {
         }
     }
 
+    /** Recolor the pill for the saved theme and this configuration. Does not move it. */
     fun applyTheme(config: Configuration = service.resources.configuration) {
         val dark = themeStore.current().resolveDark(isSystemDark(config.uiMode))
         appliedDark = dark
@@ -92,20 +105,24 @@ class OverlayController(private val service: AccessibilityService) {
         lastState?.let { pill.render(it) }
     }
 
+    /** Blue fill and white ring at a tap, with a dark halo, fading over about half a second. */
     fun showTap(x: Int, y: Int) {
         if (attached) feedback.showTap(x, y)
     }
 
+    /** Red circle and yellow arrow around [bounds] for about four seconds. Does not click. */
     fun annotate(bounds: RectI) {
         if (attached) feedback.annotate(bounds)
     }
 
+    /** Full-screen red flash plus a brief red pill background. */
     fun flash() {
         if (!attached) return
         feedback.flash(feedback.flashToken + 1)
         pill.flash()
     }
 
+    /** Recenter the pill and clear ripples after a fold or rotation. */
     fun onScreenChanged() {
         autoCenter = true
         feedback.clear()

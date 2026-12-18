@@ -1,5 +1,11 @@
 package com.voxai.local.core.manifest
 
+/**
+ * Pure check of a manifest XML string.
+ *
+ * The Gradle task `verifyNoForbiddenPermissions` enforces the same permission
+ * list and the same backup and cleartext flags on the merged release manifest.
+ */
 object ManifestSecurity {
     val forbiddenPermissions: List<String> = listOf(
         "android.permission.INTERNET",
@@ -10,6 +16,11 @@ object ManifestSecurity {
         "android.permission.CHANGE_WIFI_MULTICAST_STATE",
     )
 
+    /**
+     * Names of forbidden permissions found in [manifestXml], plus
+     * `usesCleartextTraffic` or `allowBackup` when those attributes are true.
+     * An empty list means the snippet passed.
+     */
     fun violations(manifestXml: String): List<String> {
         val found = mutableListOf<String>()
         for (permission in forbiddenPermissions) {

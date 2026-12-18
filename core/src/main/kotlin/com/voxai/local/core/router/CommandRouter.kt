@@ -8,13 +8,28 @@ import com.voxai.local.core.command.ScrollDirection
 import com.voxai.local.core.command.SettingsPanel
 import com.voxai.local.core.text.Utterance
 
+/**
+ * Router output.
+ *
+ * [visionFallback] is set for tap, type, and "where is" so a tree miss may
+ * continue to a screenshot. Fast-path routes leave it false.
+ */
 data class Route(
     val command: ParsedCommand,
     val layer: Layer,
     val visionFallback: Boolean,
 )
 
+/**
+ * Maps an utterance to a [Layer].
+ *
+ * Specific phrases (settings, clock, volume, navigation, scroll, media) win
+ * before free-text open, tap, and type rules. Empty input stays on the fast
+ * path and does not start the vision model. `tap home` and `navigate to home`
+ * stay navigation, not a label tap or a Maps search.
+ */
 class CommandRouter {
+    /** Trim and normalize [rawInput], then return the first matching route. */
     fun route(rawInput: String): Route {
         val raw = rawInput.trim()
         val norm = Utterance.normalize(raw)

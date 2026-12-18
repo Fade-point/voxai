@@ -1,24 +1,40 @@
 #!/bin/sh
-# Sign an existing VoxAI APK with your own key.
-# The repo keystore (keystore/voxai-sideload.jks, alias voxai,
-# password voxai-sideload) is a sideload convenience key. Replace it.
+# Sign a VoxAI APK with the release key supplied by the environment.
+# The keystore is not stored in git.
+#
+# Required:
+#   VOXAI_KEYSTORE_PATH
+#   VOXAI_KEYSTORE_PASSWORD
+#   VOXAI_KEY_ALIAS
+#   VOXAI_KEY_PASSWORD
 #
 # Usage:
-#   scripts/resign-apk.sh /path/to/VoxAI.apk /path/to/your.jks your-alias
-#
-# Create a key:
-#   keytool -genkeypair -keystore your.jks -alias your-alias \
-#     -keyalg RSA -keysize 2048 -validity 10000
+#   scripts/resign-apk.sh /path/to/app.apk
 set -eu
 
-if [ "$#" -ne 3 ]; then
-    echo "usage: $0 <apk> <keystore> <alias>" >&2
+if [ "$#" -ne 1 ]; then
+    echo "usage: $0 <apk>" >&2
+    echo "Set VOXAI_KEYSTORE_PATH, VOXAI_KEYSTORE_PASSWORD, VOXAI_KEY_ALIAS, and VOXAI_KEY_PASSWORD." >&2
     exit 2
 fi
 
+missing=""
+for var in VOXAI_KEYSTORE_PATH VOXAI_KEYSTORE_PASSWORD VOXAI_KEY_ALIAS VOXAI_KEY_PASSWORD; do
+    eval "val=\${$var-}"
+    if [ -z "$val" ]; then
+        missing="$missing $var"
+    fi
+done
+if [ -n "$missing" ]; then
+    echo "Missing signing environment:$missing" >&2
+    exit 1
+fi
+if [ ! -f "$VOXAI_KEYSTORE_PATH" ]; then
+    echo "VOXAI_KEYSTORE_PATH is not a file" >&2
+    exit 1
+fi
+
 APK=$1
-STORE=$2
-ALIAS=$3
 OUT=${APK%.apk}-resigned.apk
 ALIGNED=${APK%.apk}-aligned.apk
 
@@ -35,6 +51,12 @@ fi
 
 cp "$APK" "$ALIGNED"
 "$BT/zipalign" -f -p 4 "$APK" "$ALIGNED"
-"$BT/apksigner" sign --ks "$STORE" --ks-key-alias "$ALIAS" --out "$OUT" "$ALIGNED"
+"$BT/apksigner" sign \
+    --ks "$VOXAI_KEYSTORE_PATH" \
+    --ks-key-alias "$VOXAI_KEY_ALIAS" \
+    --ks-pass env:VOXAI_KEYSTORE_PASSWORD \
+    --key-pass env:VOXAI_KEY_PASSWORD \
+    --out "$OUT" \
+    "$ALIGNED"
 "$BT/apksigner" verify --verbose "$OUT"
 echo "signed: $OUT"

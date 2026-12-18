@@ -12,11 +12,19 @@ import com.voxai.local.VoxApp
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 
+/**
+ * Quick Settings tile.
+ *
+ * Starts or stops listening. Without microphone permission it opens [com.voxai.local.MainActivity]
+ * instead of starting the foreground service.
+ */
 class VoxTileService : TileService() {
+    /** Refresh the tile when the shade is shown. */
     override fun onStartListening() {
         refresh()
     }
 
+    /** Toggle the session, or open the activity when the microphone is not granted. */
     override fun onClick() {
         val runtime = (application as VoxApp).runtime
         if (runtime.state.value.listening) {

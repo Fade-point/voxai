@@ -5,15 +5,18 @@ import android.graphics.BitmapFactory
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/** Tightly packed RGB24, row-major, no alpha. [bytes] length is `width * height * 3`. */
 data class RgbImage(
     val bytes: ByteArray,
     val width: Int,
     val height: Int,
 )
 
+/** Decodes a PNG screenshot and scales the long edge to at most [MAX_EDGE] pixels. */
 object ScreenshotRgb {
     private const val MAX_EDGE = 1440
 
+    /** RGB24 image, or null when the PNG cannot be decoded or has no pixels. */
     fun decode(png: ByteArray): RgbImage? {
         val decoded = BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
         val bitmap = scale(decoded)

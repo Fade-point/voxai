@@ -14,12 +14,20 @@ import com.voxai.local.runtime.SessionHost
 import com.voxai.local.util.SafeLog
 import com.voxai.local.voice.SpeechController
 
+/**
+ * Microphone foreground service for one listening session.
+ *
+ * Not exported. The notification text is a fixed string and does not include
+ * the transcript. Stop is an immutable pending intent to [StopActionReceiver].
+ */
 class VoxSessionService : Service(), SessionHost {
     private val runtime by lazy { (application as VoxApp).runtime }
     private var speech: SpeechController? = null
 
+    /** Started service. Nothing binds to it. */
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Enter the foreground, then hand the [SpeechController] to the runtime. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         if (intent?.action == ACTION_STOP) {
@@ -42,6 +50,7 @@ class VoxSessionService : Service(), SessionHost {
         return START_STICKY
     }
 
+    /** Leave the foreground and stop. Called by the runtime on user stop. */
     override fun shutdown() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

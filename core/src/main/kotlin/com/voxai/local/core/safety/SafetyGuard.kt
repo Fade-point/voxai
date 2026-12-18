@@ -5,13 +5,22 @@ import com.voxai.local.core.text.Utterance
 import com.voxai.local.core.tree.UiNode
 import com.voxai.local.core.vision.ToolCall
 
+/** Allow immediately, wait five seconds, or refuse. Block wins over confirm. */
 enum class ActionRisk {
     ALLOW,
     CONFIRM,
     BLOCK,
 }
 
+/**
+ * Refuses payments, secrets, wallets, and banking, and confirms irreversible writes.
+ *
+ * Matching is on normalized word boundaries, so "playback" is not "pay".
+ * The runtime does not consult [allowsEscape]; back, home, recents, and
+ * notifications are still ordinary fast-path commands.
+ */
 class SafetyGuard {
+    /** Risk of running [command] at all, before a node or a tool call is known. */
     fun assessCommand(command: ParsedCommand): ActionRisk {
         if (command is ParsedCommand.OpenApp && isBlockedAppName(command.target)) return ActionRisk.BLOCK
         val blob = commandBlob(command)
@@ -20,6 +29,7 @@ class SafetyGuard {
         return ActionRisk.ALLOW
     }
 
+    /** Password nodes are always [ActionRisk.BLOCK]. Other nodes use their label and view id. */
     fun assessNode(node: UiNode): ActionRisk {
         if (node.password) return ActionRisk.BLOCK
         val blob = "${node.text} ${node.contentDescription} ${node.viewId.substringAfterLast('/')}"
@@ -28,6 +38,7 @@ class SafetyGuard {
         return ActionRisk.ALLOW
     }
 
+    /** Answer, navigate, and scroll are allowed here. Tap and type still pass through payment and secret checks. */
     fun assessTool(call: ToolCall): ActionRisk {
         if (call.name == "answer" || call.name == "navigate" || call.name == "scroll") return ActionRisk.ALLOW
         val blob = listOfNotNull(call.text, call.target, call.name).joinToString(" ")
@@ -36,35 +47,46 @@ class SafetyGuard {
         return ActionRisk.ALLOW
     }
 
+    /** [ActionRisk.BLOCK] for a `FLAG_SECURE` window or a wallet, pay, or banking package. */
     fun assessContext(packageName: String, secureWindow: Boolean): ActionRisk {
         if (secureWindow) return ActionRisk.BLOCK
         if (isSensitivePackage(packageName)) return ActionRisk.BLOCK
         return ActionRisk.ALLOW
     }
 
+    /**
+     * True for back, home, recents, and notifications.
+     * Retained for tests. The accessibility runtime does not call this.
+     */
     fun allowsEscape(command: ParsedCommand): Boolean = when (command) {
         ParsedCommand.Back, ParsedCommand.Home, ParsedCommand.Recents, ParsedCommand.Notifications -> true
         else -> false
     }
 
+    /** True for [BLOCKED_PACKAGES] and for package names containing a wallet or banking fragment. */
     fun isSensitivePackage(packageName: String): Boolean {
         val pkg = packageName.lowercase()
         if (pkg in BLOCKED_PACKAGES) return true
         return PACKAGE_FRAGMENTS.any { pkg.contains(it) }
     }
 
+    /** True when a spoken app name is a wallet, a pay app, or contains the word "bank". */
     fun isBlockedAppName(name: String): Boolean {
         val normalized = Utterance.normalize(name)
         if (BLOCKED_APP_NAMES.any { normalized == it || normalized.contains(it) }) return true
         return Regex("\\bbank\\b").containsMatchIn(normalized)
     }
 
+    /** Spoken line when an action is blocked. Stable text; tests and the UI both use it. */
     fun refusalMessage(): String = REFUSAL
 
+    /** Payment phrases plus whole words such as pay, buy, purchase, checkout, and transfer. */
     fun isPayment(text: String): Boolean = containsPhrase(text, PAYMENT_PHRASES) || containsWord(text, PAYMENT_WORDS)
 
+    /** Password, passcode, PIN, OTP, and card-number wording. */
     fun isSecret(text: String): Boolean = containsPhrase(text, SECRET_PHRASES) || containsWord(text, SECRET_WORDS)
 
+    /** Send, post, delete, submit, share, and the other words that arm the countdown. */
     fun isIrreversible(text: String): Boolean = containsWord(text, IRREVERSIBLE_WORDS)
 
     private fun commandBlob(command: ParsedCommand): String = when (command) {

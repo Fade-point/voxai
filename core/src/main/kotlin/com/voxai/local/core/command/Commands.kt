@@ -1,11 +1,13 @@
 package com.voxai.local.core.command
 
+/** Which executor runs a command. Vision is the last resort, not the default. */
 enum class Layer {
     FAST_PATH,
     UI_TREE,
     VISION,
 }
 
+/** Direction for an accessibility scroll or a swipe gesture. */
 enum class ScrollDirection {
     UP,
     DOWN,
@@ -13,12 +15,14 @@ enum class ScrollDirection {
     RIGHT,
 }
 
+/** Volume or brightness step. [MUTE] applies to volume only. */
 enum class AdjustDirection {
     UP,
     DOWN,
     MUTE,
 }
 
+/** Settings screen opened by a fast-path phrase. */
 enum class SettingsPanel {
     DISPLAY,
     CONNECTIONS,
@@ -28,11 +32,18 @@ enum class SettingsPanel {
     SOUND,
 }
 
+/** Media-key skip. Distinct from [ParsedCommand.Advance], which tries a scroll first. */
 enum class MediaControl {
     NEXT,
     PREVIOUS,
 }
 
+/**
+ * One user command after routing.
+ *
+ * Fast-path variants never start the vision model. [TapLabel], [TypeText], and
+ * [WhereIs] may fall through to vision when the accessibility tree misses.
+ */
 sealed class ParsedCommand {
     data class OpenApp(val target: String) : ParsedCommand()
     data object Back : ParsedCommand()
@@ -56,6 +67,7 @@ sealed class ParsedCommand {
     data class Unknown(val utterance: String) : ParsedCommand()
 }
 
+/** Short phrase for the five-second confirmation banner. Does not include typed text. */
 fun ParsedCommand.actionLabel(): String = when (this) {
     is ParsedCommand.OpenApp -> "open $target"
     ParsedCommand.Back -> "go back"

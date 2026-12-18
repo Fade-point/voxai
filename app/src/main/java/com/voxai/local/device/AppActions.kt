@@ -15,12 +15,20 @@ import com.voxai.local.core.command.SettingsPanel
 import com.voxai.local.core.safety.SafetyGuard
 import com.voxai.local.core.text.Utterance
 
+/** Fast-path result. [message] is spoken. [ok] false is reported as an answer, not a UI action. */
 data class ActionResult(val ok: Boolean, val message: String)
 
+/**
+ * Intent and audio actions that do not need the accessibility tree.
+ *
+ * Wallet and banking packages are skipped or refused before `startActivity`.
+ * Brightness writes require the system write-settings grant.
+ */
 class AppActions(
     private val app: Context,
     private val safety: SafetyGuard = SafetyGuard(),
 ) {
+    /** Launch the best launcher label for [target]. Score must reach 70. */
     fun openApp(target: String): ActionResult {
         if (safety.isBlockedAppName(target)) return ActionResult(false, safety.refusalMessage())
         val query = Utterance.normalize(target)
@@ -54,6 +62,7 @@ class AppActions(
         }
     }
 
+    /** Open the Settings screen that matches [panel]. */
     fun openSettings(panel: SettingsPanel): ActionResult {
         val action = when (panel) {
             SettingsPanel.DISPLAY -> Settings.ACTION_DISPLAY_SETTINGS
@@ -74,6 +83,7 @@ class AppActions(
         return start(Intent(action), "Opening $label.")
     }
 
+    /** `geo` search, preferring the Google Maps package when it resolves. */
     fun openMaps(query: String): ActionResult {
         val uri = Uri.parse("geo:0,0?q=${Uri.encode(query)}")
         val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -82,6 +92,7 @@ class AppActions(
         return start(intent, "Searching Maps.")
     }
 
+    /** Open World Clock when [worldClock] is true, otherwise the clock package. */
     fun openClock(worldClock: Boolean): ActionResult {
         if (worldClock) {
             for (component in WORLD_CLOCK) {
@@ -109,6 +120,7 @@ class AppActions(
         return ActionResult(false, "I couldn't open Clock.")
     }
 
+    /** Step or mute `STREAM_MUSIC` and show the system volume UI. */
     fun volume(direction: AdjustDirection): ActionResult {
         val audio = app.getSystemService(AudioManager::class.java)
             ?: return ActionResult(false, "Volume isn't available.")
@@ -126,6 +138,7 @@ class AppActions(
         return ActionResult(true, message)
     }
 
+    /** Step system brightness by 26 in manual mode, after `canWrite` succeeds. */
     fun brightness(direction: AdjustDirection): ActionResult {
         if (!Settings.System.canWrite(app)) {
             return ActionResult(false, "Allow system settings to change brightness.")
@@ -146,6 +159,7 @@ class AppActions(
         }
     }
 
+    /** Dispatch a media next or previous key pair. */
     fun media(control: MediaControl): ActionResult {
         val audio = app.getSystemService(AudioManager::class.java)
             ?: return ActionResult(false, "Media controls aren't available.")

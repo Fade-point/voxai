@@ -13,15 +13,28 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.ArrayDeque
 import java.util.Locale
 
+/**
+ * Owns the microphone and speech output for one foreground session.
+ *
+ * Fluid is tried first when [Listener.fluidFiles] returns a set. A failed Fluid
+ * start falls back to Android `SpeechRecognizer` with offline preferred.
+ * The two recognizers are not recording at the same time. TTS pauses capture.
+ */
 class SpeechController(
     context: Context,
     private val listener: Listener,
 ) : RecognitionListener {
+    /** Session callbacks. [onPartial] may be an abort phrase and must stop listening. */
     interface Listener {
+        /** Partial Android result, or empty. Fluid does not emit partials. */
         fun onPartial(text: String)
+        /** One finished utterance from Fluid or from the Android recognizer. */
         fun onFinal(text: String)
+        /** Android recognizer error code. Fluid load failures are logged, not passed here. */
         fun onErrorCode(code: Int)
+        /** Fluid paths when the four files are trusted and sherpa is present. Null keeps Android speech. */
         fun fluidFiles(): FluidFiles?
+        /** Short status when Fluid was requested and could not start. */
         fun onEngineNotice(text: String)
     }
 
@@ -60,11 +73,13 @@ class SpeechController(
         }
     }
 
+    /** Begin capture unless TTS is still speaking. */
     fun start() {
         sessionActive = true
         if (!speaking) startCapture()
     }
 
+    /** Stop capture and TTS. Does not release the engines. */
     fun stop() {
         sessionActive = false
         speaking = false
@@ -75,6 +90,7 @@ class SpeechController(
         tts?.stop()
     }
 
+    /** [stop], then destroy the recognizer, Fluid models, and TTS. */
     fun release() {
         stop()
         fluid.release()
@@ -85,6 +101,7 @@ class SpeechController(
         ttsReady = false
     }
 
+    /** Speak up to 400 characters. Capture resumes when TTS finishes. */
     fun speak(text: String) {
         val chunk = text.trim().take(MAX_SPOKEN)
         if (chunk.isEmpty()) return

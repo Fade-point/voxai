@@ -14,3 +14,7 @@ captures/
 output/
 third_party/
 native/
+*.jks
+*.keystore
+*.p12
+keystore/

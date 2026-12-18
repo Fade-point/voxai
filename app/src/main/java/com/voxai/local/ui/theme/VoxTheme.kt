@@ -43,6 +43,12 @@ private val VoxType = Typography(
     labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
 )
 
+/**
+ * Material 3 theme for the selected Bright, Dark, or System mode.
+ *
+ * Dynamic color is used on Android 12 and later, then repaired so text and controls
+ * stay readable. The static [com.voxai.local.core.theme.VoxPalettes] are the fallback.
+ */
 @Composable
 fun VoxTheme(
     mode: ThemeMode,

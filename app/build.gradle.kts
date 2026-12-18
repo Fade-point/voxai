@@ -1,9 +1,33 @@
 import org.gradle.api.GradleException
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+// version.properties is the only place the shipped version is defined.
+val versionProperties = Properties().also { props ->
+    rootProject.file("version.properties").bufferedReader().use { props.load(it) }
+}
+
+fun requiredVersion(key: String): String {
+    val value = versionProperties.getProperty(key)?.trim().orEmpty()
+    if (value.isEmpty()) throw GradleException("version.properties is missing $key")
+    return value
+}
+
+val voxVersionMajor = requiredVersion("VERSION_MAJOR").toInt()
+val voxVersionMinor = requiredVersion("VERSION_MINOR").toInt()
+val voxVersionPatch = requiredVersion("VERSION_PATCH").toInt()
+val voxVersionCode = requiredVersion("VERSION_CODE").toInt()
+val voxVersionName = requiredVersion("VERSION_NAME")
+val voxVersionNameFromParts = "$voxVersionMajor.$voxVersionMinor.$voxVersionPatch"
+if (voxVersionName != voxVersionNameFromParts) {
+    throw GradleException(
+        "VERSION_NAME ($voxVersionName) must match VERSION_MAJOR.VERSION_MINOR.VERSION_PATCH ($voxVersionNameFromParts)",
+    )
 }
 
 android {
@@ -15,8 +39,8 @@ android {
         applicationId = "com.voxai.local"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = voxVersionCode
+        versionName = voxVersionName
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -30,12 +54,38 @@ android {
         }
     }
 
+    val voxKeystorePath = System.getenv("VOXAI_KEYSTORE_PATH")?.trim().orEmpty()
+    val voxKeystorePassword = System.getenv("VOXAI_KEYSTORE_PASSWORD").orEmpty()
+    val voxKeyAlias = System.getenv("VOXAI_KEY_ALIAS")?.trim().orEmpty()
+    val voxKeyPassword = System.getenv("VOXAI_KEY_PASSWORD").orEmpty()
+    val voxSigningValues = linkedMapOf(
+        "VOXAI_KEYSTORE_PATH" to voxKeystorePath,
+        "VOXAI_KEYSTORE_PASSWORD" to voxKeystorePassword,
+        "VOXAI_KEY_ALIAS" to voxKeyAlias,
+        "VOXAI_KEY_PASSWORD" to voxKeyPassword,
+    )
+    val voxSigningRequested = voxSigningValues.values.all { it.isNotEmpty() }
+    if (!voxSigningRequested && voxSigningValues.values.any { it.isNotEmpty() }) {
+        val missing = voxSigningValues.filterValues { it.isEmpty() }.keys.joinToString(", ")
+        throw GradleException("Release signing env is incomplete. Missing $missing")
+    }
+    val voxKeystoreFile = if (voxSigningRequested) {
+        val candidate = File(voxKeystorePath)
+        val store = if (candidate.isAbsolute) candidate else rootProject.file(voxKeystorePath)
+        if (!store.isFile) throw GradleException("VOXAI_KEYSTORE_PATH is not a file")
+        store
+    } else {
+        null
+    }
+
     signingConfigs {
-        create("sideload") {
-            storeFile = rootProject.file("keystore/voxai-sideload.jks")
-            storePassword = "voxai-sideload"
-            keyAlias = "voxai"
-            keyPassword = "voxai-sideload"
+        if (voxKeystoreFile != null) {
+            create("release") {
+                storeFile = voxKeystoreFile
+                storePassword = voxKeystorePassword
+                keyAlias = voxKeyAlias
+                keyPassword = voxKeyPassword
+            }
         }
     }
 
@@ -48,14 +98,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("sideload")
-        }
-        debug {
-            signingConfig = signingConfigs.getByName("sideload")
+            if (voxSigningRequested) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
-
-    compileOptions {
+  
+      compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }

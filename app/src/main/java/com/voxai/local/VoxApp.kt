@@ -5,6 +5,12 @@ import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import com.voxai.local.runtime.VoxRuntime
 
+/**
+ * Process owner for [runtime].
+ *
+ * The activity can be recreated. The runtime, and the listening session it
+ * tracks, stay with the application. Low-memory callbacks drop the vision cache.
+ */
 class VoxApp : Application() {
     lateinit var runtime: VoxRuntime
         private set
