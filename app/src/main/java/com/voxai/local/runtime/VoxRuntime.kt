@@ -54,8 +54,13 @@ import com.voxai.local.core.vision.VisionController
 import com.voxai.local.core.vision.VisionOutcome
 import com.voxai.local.core.vision.VisionRequest
 import com.voxai.local.core.vision.selectInferenceBackend
+import com.voxai.local.core.voice.ActiveSttEngine
 import com.voxai.local.core.voice.CommandFeedback
+import com.voxai.local.core.voice.EngineDiagnostics
+import com.voxai.local.core.voice.EngineSelfTest
+import com.voxai.local.core.voice.SelfTestCheck
 import com.voxai.local.core.voice.SttBackend
+import com.voxai.local.core.voice.SttFallback
 import com.voxai.local.data.ImportResult
 import com.voxai.local.data.ModelRepository
 import com.voxai.local.data.ModelSnapshot
@@ -72,6 +77,7 @@ import com.voxai.local.ui.VoxUiState
 import com.voxai.local.util.SafeLog
 import com.voxai.local.vision.NativeLlamaRuntime
 import com.voxai.local.vision.ScreenshotRgb
+import com.voxai.local.voice.FluidAsr
 import com.voxai.local.voice.FluidFiles
 import com.voxai.local.voice.FluidSpeechPipeline
 import com.voxai.local.voice.SpeechController
@@ -317,11 +323,12 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         nativeRuntime.clearStop()
         session = host
         speech = controller
+        val started = com.voxai.local.core.voice.SessionListenStart.listeningSnapshot()
+        state.update { it.copy(listening = started.listening, status = started.status, partial = started.partial) }
         controller.start()
         sessionStartedAt = SystemClock.elapsedRealtime()
         interrupt.clearPause()
         armSessionCap()
-        state.update { it.copy(listening = true, status = "Listening", partial = "") }
         SafeLog.code("session.listen")
     }
 
@@ -622,6 +629,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             modelsChecked = true
             val snap = withContext(Dispatchers.IO) { models.snapshot() }
             publishHardware(nativeRuntime.prepare(plan), snap)
+            if (snap.fluid.complete) speech?.reloadCapture()
         }
     }
 
@@ -640,6 +648,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             )
         }
         publishHardware(nativeStatus, snap)
+        if (snap.fluid.complete) speech?.reloadCapture()
     }
 
     /** Delete one model slot and refresh the status lines. */
@@ -692,7 +701,52 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Surface a Fluid startup failure on the status line. */
     override fun onEngineNotice(text: String) {
-        state.update { it.copy(status = text) }
+        val fallback = text.contains("Using Android")
+        val reason = text.substringBefore(". Using Android").ifBlank { text }
+        state.update {
+            it.copy(
+                status = text,
+                sttError = if (fallback || text.startsWith("fluid.")) reason else it.sttError,
+                engineCue = text,
+                sttEngine = if (fallback) "Android fallback" else it.sttEngine,
+            )
+        }
+    }
+
+    override fun onSttPhase(phase: String) {
+        state.update {
+            it.copy(
+                status = phase,
+                vadLine = phase,
+                engineCue = phase,
+                sttEngine = if (phase.startsWith("Loading") || it.sttEngine.isBlank()) {
+                    "Fluid Speech Pro"
+                } else {
+                    it.sttEngine.ifBlank { "Fluid Speech Pro" }
+                },
+            )
+        }
+    }
+
+    override fun onVadSpeech(speaking: Boolean) {
+        state.update {
+            it.copy(
+                vadSpeech = speaking,
+                vadLine = if (speaking) "Hearing speech…" else it.vadLine,
+            )
+        }
+    }
+
+    override fun onFluidFailed(reason: String) {
+        state.update {
+            it.copy(
+                sttError = reason,
+                engineCue = SttFallback.notice(reason),
+                status = SttFallback.notice(reason),
+                sttEngine = "Android fallback",
+            )
+        }
+        speech?.onFluidRuntimeFailure(reason)
     }
 
     /** Drive the overlay waveform from live microphone amplitude. */
@@ -700,6 +754,88 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         if (!listenControl.mayCapture()) return
         val smoothed = com.voxai.local.core.overlay.MicLevel.smooth(state.value.micLevel, level)
         state.update { it.copy(micLevel = smoothed) }
+    }
+
+    /** Probe model files and local engines without freezing the UI. */
+    fun runSelfTest() {
+        if (state.value.selfTestBusy) return
+        state.update { it.copy(selfTestBusy = true, selfTestReport = "Running self-test…") }
+        scope.launch {
+            val checks = withContext(Dispatchers.IO) { probeEngines() }
+            val report = EngineSelfTest.report(checks)
+            val sttFail = checks.firstOrNull { it.name.startsWith("STT") && !it.passed }?.detail.orEmpty()
+            val visionFail = checks.firstOrNull { it.name.startsWith("Vision") && !it.passed }?.detail.orEmpty()
+            state.update {
+                it.copy(
+                    selfTestBusy = false,
+                    selfTestReport = report,
+                    sttError = sttFail.ifBlank { it.sttError },
+                    visionError = visionFail.ifBlank { it.visionError },
+                    engineCue = sttFail.ifBlank { visionFail }.ifBlank { it.engineCue },
+                )
+            }
+        }
+    }
+
+    private fun probeEngines(): List<SelfTestCheck> {
+        val snap = models.snapshot()
+        val checks = mutableListOf<SelfTestCheck>()
+        val mic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        checks += SelfTestCheck("Mic", mic, if (mic) "RECORD_AUDIO granted" else "RECORD_AUDIO missing")
+        val fluidReady = snap.fluid.complete
+        checks += SelfTestCheck(
+            "Fluid files",
+            fluidReady,
+            if (fluidReady) "seven Fluid files trusted" else "Fluid Speech Pro files are incomplete",
+        )
+        val native = fluid.nativeLoaded
+        checks += SelfTestCheck(
+            "sherpa-onnx",
+            native,
+            if (native) "OfflineRecognizer class loaded" else "sherpa-onnx native library is missing",
+        )
+        if (fluidReady && native) {
+            val probe = FluidAsr(app)
+            val ok = try {
+                probe.probe(models.fluidPaths())
+            } catch (error: Throwable) {
+                false
+            } finally {
+                probe.release()
+            }
+            val detail = if (ok) "Fluid Speech Pro loaded" else probe.lastError.ifBlank { "Fluid probe failed" }
+            checks += SelfTestCheck("STT probe", ok, detail)
+        } else {
+            checks += SelfTestCheck("STT probe", false, "Skipped until Fluid files and sherpa-onnx are ready")
+        }
+        val android = SpeechRecognizer.isRecognitionAvailable(app)
+        checks += SelfTestCheck(
+            "Android fallback",
+            android,
+            if (android) "SpeechRecognizer available" else "No Android speech recognizer",
+        )
+        val visionReady = snap.sico.ready
+        checks += SelfTestCheck(
+            "Vision files",
+            visionReady,
+            if (visionReady) "Sico-GUI-4B GGUF and mmproj trusted" else "Sico-GUI-4B files are incomplete",
+        )
+        val nativeStatus = nativeRuntime.prepare(plan)
+        checks += SelfTestCheck(
+            "Vision runtime",
+            nativeStatus.llamaLinked,
+            if (nativeStatus.llamaLinked) "llama.cpp linked" else "llama.cpp not linked",
+        )
+        if (visionReady && nativeStatus.llamaLinked) {
+            val paths = models.sicoPaths()
+            val gguf = nativeRuntime.validateGguf(paths.first)
+            checks += SelfTestCheck(
+                "Vision GGUF",
+                gguf == 0,
+                if (gguf == 0) "GGUF header accepted" else "GGUF header rejected ($gguf)",
+            )
+        }
+        return checks
     }
 
     /**
@@ -985,6 +1121,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                     if (epoch != sessionEpoch.get() || output == "vox-error:stopped") return
                     val failure = visionFailure(output)
                     if (failure != null) {
+                        state.update { it.copy(visionError = failure, engineCue = failure) }
                         deliver(failure, failure, routeMs, started, answered = true)
                         return
                     }
@@ -1307,7 +1444,14 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         if (!output.startsWith("vox-error:")) return null
         return when {
             output.contains("no-model") -> "The visual model isn't installed. Commands and labeled buttons still work."
-            output.contains("load") -> "The visual model is stored, but it could not be loaded on this phone."
+            output.contains("load") -> {
+                val native = output.substringAfter(" | ", missingDelimiterValue = "").trim()
+                if (native.isBlank()) {
+                    "The visual model is stored, but it could not be loaded on this phone. ($output)"
+                } else {
+                    "The visual model is stored, but it could not be loaded on this phone. $native"
+                }
+            }
             output.contains("context") -> "That screenshot did not fit in the on-device context."
             output.contains("image") -> "I couldn't read that screenshot."
             output.contains("stopped") -> null
@@ -1333,15 +1477,36 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             RamTier.GB_16 -> "16 GB plan · ${plan.threads} threads · context ${plan.contextTokens}"
             RamTier.GB_12 -> "12 GB plan · ${plan.threads} threads · context ${plan.contextTokens}"
         }
-        val stt = when (fluid.select(snap.fluid.complete, SpeechRecognizer.isRecognitionAvailable(app))) {
-            SttBackend.FLUID_ONNX -> "Fluid Speech Pro"
-            SttBackend.ANDROID_RECOGNIZER -> if (snap.fluid.complete) {
+        val selected = fluid.select(snap.fluid.complete, SpeechRecognizer.isRecognitionAvailable(app))
+        val liveEngine = speech?.activeEngine ?: ActiveSttEngine.NONE
+        val stt = when {
+            liveEngine == ActiveSttEngine.FLUID -> "Fluid Speech Pro"
+            liveEngine == ActiveSttEngine.ANDROID && snap.fluid.complete -> "Android fallback"
+            selected == SttBackend.FLUID_ONNX -> "Fluid Speech Pro"
+            selected == SttBackend.ANDROID_RECOGNIZER && snap.fluid.complete ->
                 "Fluid files stored · Android speech recognizer"
-            } else {
-                "Android speech recognizer"
-            }
-            SttBackend.NONE -> "No speech recognizer on this device"
+            selected == SttBackend.ANDROID_RECOGNIZER -> "Android speech recognizer"
+            else -> "No speech recognizer on this device"
         }
+        val diagnostics = EngineDiagnostics(
+            micGranted = state.value.micGranted,
+            micLevel = state.value.micLevel,
+            vadSpeech = state.value.vadSpeech,
+            vadLine = state.value.vadLine,
+            fluidFilesReady = snap.fluid.complete,
+            fluidNativeLoaded = fluid.nativeLoaded,
+            activeEngine = when {
+                liveEngine != ActiveSttEngine.NONE -> liveEngine
+                selected == SttBackend.FLUID_ONNX -> ActiveSttEngine.FLUID
+                selected == SttBackend.ANDROID_RECOGNIZER -> ActiveSttEngine.ANDROID
+                else -> ActiveSttEngine.NONE
+            },
+            sttInitOk = liveEngine != ActiveSttEngine.NONE || selected != SttBackend.NONE,
+            sttLastError = state.value.sttError,
+            visionFilesReady = snap.sico.ready,
+            visionBackend = inference,
+            visionLastError = state.value.visionError,
+        )
         val model = when {
             snap.sico.ready && nativeStatus.llamaLinked -> "Sico-GUI ready"
             snap.sico.ready -> "Sico-GUI files verified · llama.cpp not linked"
@@ -1352,6 +1517,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 inferenceLine = inference,
                 ramLine = ram,
                 sttLine = stt,
+                sttEngine = diagnostics.sttLine(),
                 modelLine = model,
                 modelsRevision = it.modelsRevision + 1,
             )

@@ -186,6 +186,43 @@ object OverlayPlacement {
         return clamp(display, safeWidth, safeHeight, x, y)
     }
 
+    /**
+     * Horizontal center for the expanded pill.
+     *
+     * Uses `(frameWidth - expandedWidth) / 2` inside the visible frame so
+     * cutout insets on the cover and the inner screen stay clear. Vertical
+     * position is kept and then clamped.
+     */
+    fun expandCentered(
+        display: OverlayDisplay,
+        measuredWidth: Int,
+        measuredHeight: Int,
+        currentY: Int,
+    ): PillLayout {
+        val (width, height) = size(display, measuredWidth, measuredHeight, collapsed = false)
+        val frame = frame(display)
+        val x = frame.left + ((frame.right - frame.left - width) / 2).coerceAtLeast(0)
+        return clamp(display, width, height, x, currentY)
+    }
+
+    /** Restore the compact waveform to the saved position, clamped on screen. */
+    fun restoreCollapsed(
+        display: OverlayDisplay,
+        compactX: Int,
+        compactY: Int,
+        measuredWidth: Int,
+        measuredHeight: Int,
+    ): PillLayout {
+        return drag(
+            display,
+            measuredWidth,
+            measuredHeight,
+            compactX,
+            compactY,
+            collapsed = true,
+        )
+    }
+
     /** True when the whole pill rectangle lies inside the visible frame. */
     fun fullyVisible(display: OverlayDisplay, layout: PillLayout): Boolean {
         val frame = frame(display)

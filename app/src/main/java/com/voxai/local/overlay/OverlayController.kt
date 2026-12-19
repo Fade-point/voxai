@@ -74,6 +74,8 @@ class OverlayController(
     private var attached = false
     private var listenersReady = false
     private var autoCenter = true
+    private var compactAnchorX: Int? = null
+    private var compactAnchorY: Int? = null
     private var dragOriginX = 0
     private var dragOriginY = 0
     private var downRawX = 0f
@@ -131,7 +133,7 @@ class OverlayController(
             pill.onStart = { onStart?.invoke() }
             pill.onStop = { onStop?.invoke() }
             pill.onClose = { onClose?.invoke() }
-            pill.onExpandChanged = { clampPill() }
+            pill.onExpandChanged = { onExpandChanged() }
             pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
             pill.waveformTouch.setOnTouchListener { _, event -> waveformGesture(event) }
             listenersReady = true
@@ -402,30 +404,60 @@ class OverlayController(
     private fun waveformGesture(event: MotionEvent): Boolean {
         val handled = drag(event)
         if (event.actionMasked == MotionEvent.ACTION_UP && !movedPastSlop) {
-            if (pill.toggleExpand()) clampPill()
+            pill.toggleExpand()
         }
         return handled || event.actionMasked == MotionEvent.ACTION_UP
     }
 
-    private fun clampPill() {
+    private fun onExpandChanged() {
         if (!attached) return
-        pill.post {
-            if (!attached) return@post
-            refreshDisplay()
-            pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
-            pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
-            val layout = OverlayPlacement.drag(
-                display,
-                pill.width.coerceAtLeast(1),
-                pill.height.coerceAtLeast(1),
-                pillParams.x,
-                pillParams.y,
-                collapsed = !pill.expanded,
-            )
-            pillParams.x = layout.x
-            pillParams.y = layout.y
-            runCatching { windowManager.updateViewLayout(pill, pillParams) }
-            rememberLayout()
+        if (pill.expanded) {
+            compactAnchorX = pillParams.x
+            compactAnchorY = pillParams.y
+            pill.post { placeExpandedCentered() }
+        } else {
+            pill.post { restoreCompactAnchor() }
+        }
+    }
+
+    private fun placeExpandedCentered() {
+        if (!attached || !pill.expanded) return
+        refreshDisplay()
+        pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+        pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        val layout = OverlayPlacement.expandCentered(
+            display,
+            pill.width.coerceAtLeast(1),
+            pill.height.coerceAtLeast(1),
+            pillParams.y,
+        )
+        pillParams.x = layout.x
+        pillParams.y = layout.y
+        runCatching { windowManager.updateViewLayout(pill, pillParams) }
+        rememberLayout()
+        if (pill.width <= 1 || pill.height <= 1) {
+            pill.post { placeExpandedCentered() }
+        }
+    }
+
+    private fun restoreCompactAnchor() {
+        if (!attached || pill.expanded) return
+        refreshDisplay()
+        pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+        pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        val layout = OverlayPlacement.restoreCollapsed(
+            display,
+            compactX = compactAnchorX ?: pillParams.x,
+            compactY = compactAnchorY ?: pillParams.y,
+            measuredWidth = pill.width.coerceAtLeast(1),
+            measuredHeight = pill.height.coerceAtLeast(1),
+        )
+        pillParams.x = layout.x
+        pillParams.y = layout.y
+        runCatching { windowManager.updateViewLayout(pill, pillParams) }
+        rememberLayout()
+        if (pill.width <= 1 || pill.height <= 1) {
+            pill.post { restoreCompactAnchor() }
         }
     }
 
@@ -848,6 +880,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         }
         meta.text = when {
             state.confirming -> state.confirmBanner
+            state.engineCue.isNotBlank() -> state.engineCue
             state.latencyLabel.isNotBlank() -> state.latencyLabel
             else -> state.status
         }

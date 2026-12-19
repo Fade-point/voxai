@@ -56,4 +56,12 @@ data class VoxUiState(
     val importing: Boolean = false,
     val modelsRevision: Int = 0,
     val micLevel: Float = 0f,
+    val vadSpeech: Boolean = false,
+    val vadLine: String = "Idle",
+    val sttEngine: String = "Android speech recognizer",
+    val sttError: String = "",
+    val visionError: String = "",
+    val selfTestReport: String = "",
+    val selfTestBusy: Boolean = false,
+    val engineCue: String = "",
 )

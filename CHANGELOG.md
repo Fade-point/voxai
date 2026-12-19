@@ -10,6 +10,31 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-19
+
+Refreshed first-run setup and basic tutorial, a re-openable tutorial, a clean top app bar, Fluid STT fallback with Diagnostics self-test, and expanded-overlay auto-center. `versionCode=9`.
+
+### Added
+
+- First-run Setup & Tutorial is four concise pages: 100% local privacy, Microphone + Accessibility + Overlay (with the pre-Accessibility privacy notice and the Allow restricted settings hint), one-tap Sico-GUI-4B + Fluid Speech Pro, and a basic how-to for Start / Stop, the compact waveform, expand/collapse, the hamburger menu, and built-in safety.
+- **View tutorial** is in the top-right hamburger menu and in Settings & Appearance, so the tutorial can be opened anytime without resetting onboarding.
+- Permissions / Diagnostics has an Engine Diagnostics / Self-Test card for Mic / VAD, STT, and Vision, plus **Run self-test**.
+
+### Fixed
+
+- After Fluid Speech Pro files are installed, a Fluid load or capture failure no longer leaves listening silent. The exact error is shown in Diagnostics and on the expanded overlay, and VoxAI falls back to Android speech recognition.
+- Fluid capture now reports AudioRecord, VAD, and sherpa-onnx failures instead of swallowing them. Model install reloads capture so a live session switches engines cleanly.
+- Expanding the compact waveform, including the five-second confirmation auto-expand, centers the full overlay horizontally and restores the compact position on collapse.
+- Fluid Speech Pro now loads with feature dim 128 and 4 threads, off the main thread. Capture failures always release `AudioRecord`, report `fluid.load` / `fluid.vad` / `fluid.decode`, and fall back to Android speech. Decode runs on a dedicated worker so the mic pump does not stall.
+- Session start publishes **Listening** before capture starts, so a Fluid load or fallback notice is not overwritten.
+- Vision GPU context or mmproj failure reloads on CPU. Diagnostics shows the granular `vox-error:load:*` code and the last native error line.
+- Fluid model load, decode, probe, and release are serialized. Native sherpa handles are not freed while `ensure()` or `decode()` is running. Stop and reload no longer join those threads on the main thread, and stale Fluid callbacks after pause or fallback are dropped.
+
+### Changed
+
+- The top app bar shows the section title only. Cover, unfolded, book, and tabletop posture lines are no longer printed in the bar. Fold layout is unchanged.
+- `versionName` 1.3.1, `versionCode` 9. The download user agent is `VoxAI/1.3.1`.
+
 ## [1.3.0] - 2026-12-19
 
 Reliability and action-safety pass. `versionCode=8`.
@@ -172,7 +197,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/Fade-point/voxai/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Fade-point/voxai/compare/v1.2.3...v1.3.0
 [1.2.3]: https://github.com/Fade-point/voxai/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/Fade-point/voxai/compare/v1.2.1...v1.2.2

@@ -81,7 +81,36 @@ std::atomic<int> g_stop{0};
 int g_opencl_device = 0;
 int g_hexagon_device = 0;
 
-void quiet_log(enum ggml_log_level, const char*, void*) {}
+constexpr std::size_t kNativeErrorCap = 240;
+std::mutex g_error_mu;
+char g_last_native_error[kNativeErrorCap] = {};
+char g_error_out[384] = {};
+
+void remember_native_error(const char* text) {
+    if (text == nullptr || text[0] == '\0') return;
+    std::lock_guard<std::mutex> lock(g_error_mu);
+    std::size_t n = 0;
+    while (text[n] != '\0' && n + 1 < kNativeErrorCap) {
+        const char ch = text[n];
+        g_last_native_error[n] = (ch == '\n' || ch == '\r') ? ' ' : ch;
+        ++n;
+    }
+    g_last_native_error[n] = '\0';
+}
+
+void capture_log(enum ggml_log_level level, const char* text, void*) {
+    if (level == GGML_LOG_LEVEL_ERROR) remember_native_error(text);
+}
+
+const char* fail_load(const char* code) {
+    std::lock_guard<std::mutex> lock(g_error_mu);
+    if (g_last_native_error[0] == '\0') {
+        std::snprintf(g_error_out, sizeof(g_error_out), "%s", code);
+    } else {
+        std::snprintf(g_error_out, sizeof(g_error_out), "%s | %s", code, g_last_native_error);
+    }
+    return g_error_out;
+}
 
 bool abort_requested(void*) {
     return g_stop.load(std::memory_order_relaxed) != 0;
@@ -144,9 +173,9 @@ void scan_devices() {
 void ensure_backend() {
     std::call_once(g_backend_once, [] {
         point_opencl_loader();
-        llama_log_set(quiet_log, nullptr);
-        mtmd_log_set(quiet_log, nullptr);
-        mtmd_helper_log_set(quiet_log, nullptr);
+        llama_log_set(capture_log, nullptr);
+        mtmd_log_set(capture_log, nullptr);
+        mtmd_helper_log_set(capture_log, nullptr);
         llama_backend_init();
         scan_devices();
     });
@@ -234,38 +263,57 @@ llama_context* make_context(llama_model* model, int context, int n_seq, int thre
  */
 const char* load_model() {
     if (g.gguf.empty() || g.mmproj.empty()) return "vox-error:no-model";
-    if (validate_gguf(g.gguf.c_str()) != 0 || validate_gguf(g.mmproj.c_str()) != 0) return "vox-error:load";
+    if (validate_gguf(g.gguf.c_str()) != 0 || validate_gguf(g.mmproj.c_str()) != 0) {
+        return fail_load("vox-error:load:gguf");
+    }
     ensure_backend();
-        const bool want_gpu = g_opencl_device == 1;
-        try {
-            llama_model_params model_params = llama_model_default_params();
-            model_params.n_gpu_layers = want_gpu ? -1 : 0;
+    {
+        std::lock_guard<std::mutex> lock(g_error_mu);
+        g_last_native_error[0] = '\0';
+    }
+    const bool want_gpu = g_opencl_device == 1;
+    try {
+        llama_model_params model_params = llama_model_default_params();
+        model_params.n_gpu_layers = want_gpu ? -1 : 0;
+        g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
+        if (g.model == nullptr && want_gpu) {
+            model_params.n_gpu_layers = 0;
             g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
-            if (g.model == nullptr && want_gpu) {
-                model_params.n_gpu_layers = 0;
-                g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
-            }
-            if (g.model == nullptr) return "vox-error:load";
-            const bool gpu = model_params.n_gpu_layers != 0;
+        }
+        if (g.model == nullptr) {
+            unload();
+            return fail_load("vox-error:load:gguf");
+        }
+        bool gpu = model_params.n_gpu_layers != 0;
 
+        g.ctx = nullptr;
+        try {
+            g.ctx = make_context(g.model, g.context, 2, g.threads, gpu);
+            g.n_seq = 2;
+        } catch (...) {
             g.ctx = nullptr;
-            try {
-                g.ctx = make_context(g.model, g.context, 2, g.threads, gpu);
-                g.n_seq = 2;
-            } catch (...) {
-                g.ctx = nullptr;
-            }
-            if (g.ctx == nullptr) {
-                g.ctx = make_context(g.model, g.context, 1, g.threads, false);
-                g.n_seq = 1;
-                g.gpu = false;
-            } else {
-                g.gpu = gpu;
-            }
-            if (g.ctx == nullptr) {
+        }
+        if (g.ctx == nullptr && gpu) {
+            llama_model_free(g.model);
+            g.model = nullptr;
+            model_params.n_gpu_layers = 0;
+            g.model = llama_model_load_from_file(g.gguf.c_str(), model_params);
+            if (g.model == nullptr) {
                 unload();
-                return "vox-error:load";
+                return fail_load("vox-error:load:gguf");
             }
+            gpu = false;
+            g.ctx = make_context(g.model, g.context, 1, g.threads, false);
+            g.n_seq = 1;
+        } else if (g.ctx == nullptr) {
+            g.ctx = make_context(g.model, g.context, 1, g.threads, false);
+            g.n_seq = 1;
+        }
+        g.gpu = gpu && g.ctx != nullptr && g.n_seq == 2;
+        if (g.ctx == nullptr) {
+            unload();
+            return fail_load("vox-error:load:ctx");
+        }
         llama_set_abort_callback(g.ctx, abort_requested, nullptr);
 
         mtmd_context_params vision_params = mtmd_context_params_default();
@@ -276,9 +324,13 @@ const char* load_model() {
         vision_params.image_max_tokens = g.context > kTextHeadroom ? g.context - kTextHeadroom : 256;
         vision_params.media_marker = mtmd_default_marker();
         g.vision = mtmd_init_from_file(g.mmproj.c_str(), g.model, vision_params);
+        if (g.vision == nullptr && vision_params.use_gpu) {
+            vision_params.use_gpu = false;
+            g.vision = mtmd_init_from_file(g.mmproj.c_str(), g.model, vision_params);
+        }
         if (g.vision == nullptr) {
             unload();
-            return "vox-error:load";
+            return fail_load("vox-error:load:mmproj");
         }
 
         llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
@@ -286,14 +338,14 @@ const char* load_model() {
         g.sampler = llama_sampler_chain_init(sampler_params);
         if (g.sampler == nullptr) {
             unload();
-            return "vox-error:load";
+            return fail_load("vox-error:load:sampler");
         }
         llama_sampler_chain_add(g.sampler, llama_sampler_init_greedy());
         clear_slots();
         return nullptr;
     } catch (...) {
         unload();
-        return "vox-error:load";
+        return fail_load("vox-error:load:ctx");
     }
 }
 

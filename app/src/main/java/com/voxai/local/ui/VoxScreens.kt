@@ -76,6 +76,7 @@ import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.flow.collect
 import com.voxai.local.core.catalog.GATED_MESSAGE
 import com.voxai.local.core.catalog.formatStorage
+import com.voxai.local.core.fold.AppSection
 import com.voxai.local.core.fold.FoldDecision
 import com.voxai.local.core.fold.FoldLayout
 import com.voxai.local.core.fold.Hinge
@@ -83,8 +84,13 @@ import com.voxai.local.core.fold.HingeOrientation
 import com.voxai.local.core.fold.HingeState
 import com.voxai.local.core.fold.PaneMode
 import com.voxai.local.core.fold.Posture
+import com.voxai.local.core.fold.TopBarChrome
 import com.voxai.local.core.model.ModelKind
+import com.voxai.local.core.safety.PrivacyNotice
 import com.voxai.local.core.theme.ThemeMode
+import com.voxai.local.core.tutorial.TutorialGuide
+import com.voxai.local.core.tutorial.TutorialStepId
+import com.voxai.local.core.tutorial.TutorialTone
 import com.voxai.local.data.ModelSnapshot
 import com.voxai.local.ui.theme.ThemeSelector
 import com.voxai.local.ui.theme.VoxOutlinedButton
@@ -106,6 +112,8 @@ data class HomeActions(
     val onResetGuide: () -> Unit,
     val onHideOverlay: () -> Unit,
     val onInstallFluid: () -> Unit,
+    val onViewTutorial: () -> Unit,
+    val onSelfTest: () -> Unit,
 )
 
 /** Destinations opened from the top-corner hamburger. */
@@ -144,7 +152,7 @@ fun rememberFoldDecision(tick: Int): FoldDecision {
     return FoldLayout.decide(config.screenWidthDp, config.screenHeightDp, hinge)
 }
 
-/** One-line posture label under the title. */
+/** One-line posture label used only by the home page body, never by the top bar. */
 fun FoldDecision.describe(): String = when (paneMode) {
     PaneMode.SINGLE -> "Cover · single column"
     PaneMode.TWO_PANE -> if (posture == Posture.BOOK) "Book · two panes" else "Unfolded · two panes"
@@ -154,30 +162,25 @@ fun FoldDecision.describe(): String = when (paneMode) {
 /**
  * Top app bar with a top-right hamburger. The selected section is owned by the
  * caller so a fold keeps it. Cover and inner screen use the same chrome.
+ * The bar shows the section title only; fold posture stays in the layout.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoxShell(
     tab: VoxTab,
     onTab: (VoxTab) -> Unit,
-    posture: FoldDecision,
+    onViewTutorial: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val bar = TopBarChrome.state(tab.section())
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         containerColor = scheme.background,
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(tab.label(), color = scheme.onSurface)
-                        Text(
-                            posture.describe(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(bar.title, color = scheme.onSurface)
                 },
                 actions = {
                     Box {
@@ -218,6 +221,22 @@ fun VoxShell(
                                     },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(TutorialGuide.VIEW_TUTORIAL, color = scheme.onSurface)
+                                },
+                                leadingIcon = {
+                                    IconBadge(
+                                        icon = Icons.Filled.Info,
+                                        tint = scheme.primary,
+                                        container = scheme.primaryContainer,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onViewTutorial()
+                                },
+                            )
                         }
                     }
                 },
@@ -233,12 +252,14 @@ fun VoxShell(
     }
 }
 
-private fun VoxTab.label(): String = when (this) {
-    VoxTab.HOME -> "Home / Controls"
-    VoxTab.MODELS -> "Local Models"
-    VoxTab.SETTINGS -> "Settings & Appearance"
-    VoxTab.DIAGNOSTICS -> "Permissions / Diagnostics"
+private fun VoxTab.section(): AppSection = when (this) {
+    VoxTab.HOME -> AppSection.HOME
+    VoxTab.MODELS -> AppSection.MODELS
+    VoxTab.SETTINGS -> AppSection.SETTINGS
+    VoxTab.DIAGNOSTICS -> AppSection.DIAGNOSTICS
 }
+
+private fun VoxTab.label(): String = TopBarChrome.title(section())
 
 private fun VoxTab.icon(): ImageVector = when (this) {
     VoxTab.HOME -> Icons.Filled.Home
@@ -701,51 +722,21 @@ private fun SoftCard(content: @Composable () -> Unit) {
     }
 }
 
-private data class GuideStep(val title: String, val body: String)
-
-private val guide = listOf(
-    GuideStep(
-        "Voice, on this phone",
-        "VoxAI is a local voice controller for your Galaxy Z Fold. Nothing is uploaded. Fast commands and Android speech work as soon as you finish setup. The large visual model is optional and stays in app-private storage.",
-    ),
-    GuideStep(
-        "Allow restricted settings",
-        "Android blocks accessibility for sideloaded apps until you allow restricted settings. Open VoxAI's App info, tap the menu, then Allow restricted settings. Come back when that switch is on.",
-    ),
-    GuideStep(
-        "Accessibility service",
-        "VoxAI runs 100% locally on this phone. It never sends screen content or audio off the device, and it only reads or acts while you are actively listening. Turn on VoxAI in Accessibility settings after you continue. The service does not read payment, banking, wallet, password, or verification screens.",
-    ),
-    GuideStep(
-        "Overlay",
-        "The pill is drawn as an accessibility overlay. Also allow Display over other apps so the tap ripple and highlight can fall back if the accessibility window is unavailable.",
-    ),
-    GuideStep(
-        "Microphone",
-        "Listening uses the microphone only while the session is running. Android's offline recognizer is preferred. You can also type a command if speech isn't available yet.",
-    ),
-    GuideStep(
-        "Notifications",
-        "A quiet ongoing notification keeps the listener alive and has a Stop action. Allow notifications so that Stop button is visible in the shade.",
-    ),
-    GuideStep(
-        "Install the recommended model",
-        "Galaxy Z Fold 8 uses Sico-GUI-4B GGUF plus its mmproj, and Fluid Speech Pro for speech. One tap downloads about 4.21 GB, checks every file, and wires it up. You can skip and do this later from Local models.",
-    ),
-    GuideStep(
-        "You're set",
-        "Fold and unfold freely. The cover screen stays a single column. The inner screen opens two panes, and tabletop mode splits above the hinge. Say stop at any time.",
-    ),
-)
-
-/** Eight-step setup guide. Restricted settings, accessibility, overlay, and the microphone are opened from here. */
+/**
+ * Four-step setup and tutorial. First run finishes into Home. Replay can close
+ * at any time without resetting onboarding. Cover stays one column; the inner
+ * screen puts the step list beside the page.
+ */
 @Composable
 fun VoxOnboarding(
     step: Int,
     state: VoxUiState,
     setup: ModelSetupUi,
+    posture: FoldDecision,
+    replay: Boolean,
     onStep: (Int) -> Unit,
     onFinish: () -> Unit,
+    onClose: () -> Unit,
     onRestricted: () -> Unit,
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
@@ -756,62 +747,297 @@ fun VoxOnboarding(
     onTheme: (ThemeMode) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val page = guide[step.coerceIn(0, guide.lastIndex)]
-    Column(
+    val pageIndex = step.coerceIn(0, TutorialGuide.steps.lastIndex)
+    val page = TutorialGuide.step(pageIndex)
+    val twoPane = posture.paneMode != PaneMode.SINGLE
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .background(Brush.verticalGradient(listOf(scheme.background, scheme.surfaceContainerLow))),
     ) {
-        Text("Setup", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-        Spacer(Modifier.height(12.dp))
-        ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
-        Spacer(Modifier.height(16.dp))
-        LinearProgressIndicator(
-            progress = { (step + 1f) / guide.size },
-            modifier = Modifier.fillMaxWidth(),
+        if (twoPane) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TutorialChrome(replay, onClose, themeMode, onTheme)
+                    TutorialStepList(pageIndex, onStep)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    TutorialPage(
+                        pageIndex = pageIndex,
+                        pageTitle = page.title,
+                        pageBody = page.body,
+                        hint = page.hint,
+                        tone = page.tone,
+                        bullets = page.bullets,
+                        state = state,
+                        setup = setup,
+                        replay = replay,
+                        onStep = onStep,
+                        onFinish = onFinish,
+                        onRestricted = onRestricted,
+                        onAccessibility = onAccessibility,
+                        onOverlay = onOverlay,
+                        onPermissions = onPermissions,
+                        onInstall = onInstall,
+                        onCancelInstall = onCancelInstall,
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                TutorialChrome(replay, onClose, themeMode, onTheme)
+                TutorialPage(
+                    pageIndex = pageIndex,
+                    pageTitle = page.title,
+                    pageBody = page.body,
+                    hint = page.hint,
+                    tone = page.tone,
+                    bullets = page.bullets,
+                    state = state,
+                    setup = setup,
+                    replay = replay,
+                    onStep = onStep,
+                    onFinish = onFinish,
+                    onRestricted = onRestricted,
+                    onAccessibility = onAccessibility,
+                    onOverlay = onOverlay,
+                    onPermissions = onPermissions,
+                    onInstall = onInstall,
+                    onCancelInstall = onCancelInstall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TutorialChrome(
+    replay: Boolean,
+    onClose: () -> Unit,
+    themeMode: ThemeMode,
+    onTheme: (ThemeMode) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (replay) "Tutorial" else "Setup",
+            style = MaterialTheme.typography.labelLarge,
             color = scheme.primary,
-            trackColor = scheme.surfaceContainerHighest,
         )
-        Spacer(Modifier.height(22.dp))
-        Text(page.title, style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        if (replay) {
+            VoxTextButton(TutorialGuide.CLOSE_REPLAY, onClose)
+        }
+    }
+    ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
+}
+
+@Composable
+private fun TutorialStepList(selected: Int, onStep: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    TutorialGuide.steps.forEachIndexed { index, item ->
+        val selectedStep = index == selected
+        SoftCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconBadge(
+                    icon = item.id.icon(),
+                    tint = item.tone.tint(scheme.primary, scheme.secondary, scheme.tertiary, scheme.error),
+                    container = item.tone.container(
+                        scheme.primaryContainer,
+                        scheme.secondaryContainer,
+                        scheme.tertiaryContainer,
+                        scheme.errorContainer,
+                    ),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (selectedStep) scheme.primary else scheme.onSurface,
+                    )
+                    Text(
+                        "Step ${index + 1} of ${TutorialGuide.steps.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            VoxTextButton(if (selectedStep) "Current step" else "Open step", { onStep(index) }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun TutorialPage(
+    pageIndex: Int,
+    pageTitle: String,
+    pageBody: String,
+    hint: String,
+    tone: TutorialTone,
+    bullets: List<com.voxai.local.core.tutorial.TutorialBullet>,
+    state: VoxUiState,
+    setup: ModelSetupUi,
+    replay: Boolean,
+    onStep: (Int) -> Unit,
+    onFinish: () -> Unit,
+    onRestricted: () -> Unit,
+    onAccessibility: () -> Unit,
+    onOverlay: () -> Unit,
+    onPermissions: () -> Unit,
+    onInstall: () -> Unit,
+    onCancelInstall: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val stepId = TutorialGuide.step(pageIndex).id
+    LinearProgressIndicator(
+        progress = { (pageIndex + 1f) / TutorialGuide.steps.size },
+        modifier = Modifier.fillMaxWidth(),
+        color = scheme.primary,
+        trackColor = scheme.surfaceContainerHighest,
+    )
+    SoftCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            IconBadge(
+                icon = stepId.icon(),
+                tint = tone.tint(scheme.primary, scheme.secondary, scheme.tertiary, scheme.error),
+                container = tone.container(
+                    scheme.primaryContainer,
+                    scheme.secondaryContainer,
+                    scheme.tertiaryContainer,
+                    scheme.errorContainer,
+                ),
+            )
+            Column {
+                Text(
+                    "Step ${pageIndex + 1} of ${TutorialGuide.steps.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.primary,
+                )
+                Text(pageTitle, style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+            }
+        }
         Spacer(Modifier.height(12.dp))
-        Text(page.body, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
-        Spacer(Modifier.height(18.dp))
-        when (step) {
-            1 -> VoxPrimaryButton(
-                text = "Open app info",
-                onClick = onRestricted,
-                modifier = Modifier.fillMaxWidth(),
+        Text(pageBody, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+        if (hint.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                hint,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onTertiaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(scheme.tertiaryContainer, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             )
-            2 -> VoxPrimaryButton(
-                text = if (state.accessibilityOn) "Accessibility is on" else "Open accessibility",
-                onClick = onAccessibility,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            3 -> VoxPrimaryButton(
-                text = if (state.overlayGranted) "Overlay allowed" else "Allow overlay",
-                onClick = onOverlay,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            4, 5 -> VoxPrimaryButton(
-                text = if (state.micGranted) "Microphone allowed" else "Allow microphone and notifications",
-                onClick = onPermissions,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            6 -> ModelInstallBlock(setup, onInstall, onCancelInstall)
+        }
+        bullets.forEach { bullet ->
+            Spacer(Modifier.height(10.dp))
+            Text(bullet.title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+            Text(bullet.body, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        when (stepId) {
+            TutorialStepId.WELCOME -> Unit
+            TutorialStepId.PERMISSIONS -> {
+                Text(PrivacyNotice.TITLE, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                Spacer(Modifier.height(8.dp))
+                VoxPrimaryButton(
+                    text = if (state.micGranted) "Microphone allowed" else "Allow microphone and notifications",
+                    onClick = onPermissions,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                VoxPrimaryButton(
+                    text = if (state.accessibilityOn) "Accessibility is on" else "Open accessibility",
+                    onClick = onAccessibility,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                VoxPrimaryButton(
+                    text = if (state.overlayGranted) "Overlay allowed" else "Allow overlay",
+                    onClick = onOverlay,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                VoxOutlinedButton(
+                    text = "Open app info",
+                    onClick = onRestricted,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            TutorialStepId.MODEL -> ModelInstallBlock(setup, onInstall, onCancelInstall)
+            TutorialStepId.HOW_TO_USE -> Unit
         }
         Spacer(Modifier.height(12.dp))
         VoxPrimaryButton(
-            text = if (step == guide.lastIndex) "Start using VoxAI" else "Continue",
-            onClick = { if (step == guide.lastIndex) onFinish() else onStep(step + 1) },
+            text = when {
+                pageIndex == TutorialGuide.steps.lastIndex && replay -> TutorialGuide.REPLAY_FINISH
+                pageIndex == TutorialGuide.steps.lastIndex -> TutorialGuide.FIRST_RUN_FINISH
+                else -> "Continue"
+            },
+            onClick = {
+                if (pageIndex == TutorialGuide.steps.lastIndex) onFinish() else onStep(pageIndex + 1)
+            },
             modifier = Modifier.fillMaxWidth(),
         )
-        if (step > 0) {
-            VoxTextButton("Back", { onStep(step - 1) }, Modifier.fillMaxWidth())
+        if (pageIndex > 0) {
+            VoxTextButton("Back", { onStep(pageIndex - 1) }, Modifier.fillMaxWidth())
         }
     }
+}
+
+private fun TutorialStepId.icon(): ImageVector = when (this) {
+    TutorialStepId.WELCOME -> Icons.Filled.Star
+    TutorialStepId.PERMISSIONS -> Icons.Filled.Info
+    TutorialStepId.MODEL -> Icons.Filled.Search
+    TutorialStepId.HOW_TO_USE -> Icons.Filled.Home
+}
+
+private fun TutorialTone.tint(primary: Color, secondary: Color, tertiary: Color, error: Color): Color = when (this) {
+    TutorialTone.INDIGO -> primary
+    TutorialTone.TEAL -> secondary
+    TutorialTone.AMBER -> tertiary
+    TutorialTone.ROSE -> error
+}
+
+private fun TutorialTone.container(primary: Color, secondary: Color, tertiary: Color, error: Color): Color = when (this) {
+    TutorialTone.INDIGO -> primary
+    TutorialTone.TEAL -> secondary
+    TutorialTone.AMBER -> tertiary
+    TutorialTone.ROSE -> error
 }
 
 /**
@@ -1078,11 +1304,12 @@ fun rememberModelNote(state: VoxUiState): String {
     }
 }
 
-/** Theme, safety, and privacy. */
+/** Theme, tutorial, safety, and privacy. */
 @Composable
 fun VoxSettings(
     themeMode: ThemeMode,
     onTheme: (ThemeMode) -> Unit,
+    onViewTutorial: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(
@@ -1096,6 +1323,21 @@ fun VoxSettings(
         Text("Settings & Appearance", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
         SoftCard {
             ThemeSelector(mode = themeMode, onSelect = onTheme)
+        }
+        SoftCard {
+            CardHeading(Icons.Filled.Info, TutorialGuide.SETTINGS_TUTORIAL_TITLE, scheme.primary, scheme.primaryContainer)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                TutorialGuide.SETTINGS_TUTORIAL_BODY,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
+            Spacer(Modifier.height(10.dp))
+            VoxPrimaryButton(
+                text = TutorialGuide.VIEW_TUTORIAL,
+                onClick = onViewTutorial,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         SafetyCard()
         SoftCard {
@@ -1142,11 +1384,41 @@ fun VoxDiagnostics(
                 color = scheme.onSurface,
             )
             Spacer(Modifier.height(8.dp))
+            Text("Engine Diagnostics / Self-Test", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+            Spacer(Modifier.height(6.dp))
+            StatusLine(
+                "Mic / VAD",
+                buildString {
+                    append(if (state.micGranted) "Mic allowed" else "Mic needed")
+                    append(" · RMS ")
+                    append((state.micLevel.coerceIn(0f, 1f) * 100).toInt())
+                    append("% · ")
+                    append(if (state.vadSpeech) "VAD speech" else state.vadLine.ifBlank { "VAD idle" })
+                },
+            )
+            StatusLine("STT Engine", state.sttEngine.ifBlank { state.sttLine })
+            StatusLine("STT phase", state.vadLine.ifBlank { state.status })
+            if (state.sttError.isNotBlank()) StatusLine("STT last error", state.sttError)
+            StatusLine("Vision Engine", "${state.modelLine} · ${state.inferenceLine}")
+            if (state.visionError.isNotBlank()) StatusLine("Vision last error", state.visionError)
+            Spacer(Modifier.height(8.dp))
+            VoxPrimaryButton(
+                text = if (state.selfTestBusy) "Running self-test…" else "Run self-test",
+                onClick = actions.onSelfTest,
+                enabled = !state.selfTestBusy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (state.selfTestReport.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(state.selfTestReport, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+            }
+            Spacer(Modifier.height(8.dp))
             VoxTextButton("Accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
             VoxTextButton("Microphone and notifications", actions.onPermissions, Modifier.fillMaxWidth())
             VoxTextButton("Overlay permission", actions.onOverlay, Modifier.fillMaxWidth())
             VoxTextButton("Allow brightness", actions.onBrightness, Modifier.fillMaxWidth())
             VoxTextButton("Restricted settings", actions.onRestricted, Modifier.fillMaxWidth())
+            VoxTextButton(TutorialGuide.VIEW_TUTORIAL, actions.onViewTutorial, Modifier.fillMaxWidth())
             VoxTextButton("Show setup again", actions.onResetGuide, Modifier.fillMaxWidth())
         }
     }
