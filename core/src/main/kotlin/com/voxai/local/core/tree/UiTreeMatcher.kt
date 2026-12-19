@@ -53,8 +53,8 @@ class UiTreeMatcher(
     fun matchEdit(roots: List<UiNode>, query: String?): TreeMatch {
         val candidates = flatten(roots).map { it.node }.filter { it.editable && it.enabled }
         if (candidates.isEmpty()) return TreeMatch.None("no editable field")
-        if (candidates.all { it.password }) return TreeMatch.Blocked("password field")
-        val usable = candidates.filter { !it.password }
+        if (candidates.all { it.privateField }) return TreeMatch.Blocked("password field")
+        val usable = candidates.filter { !it.privateField }
         if (query.isNullOrBlank()) {
             val focused = usable.firstOrNull { it.focused } ?: usable.first()
             blocked(focused)?.let { return it }
@@ -63,7 +63,7 @@ class UiTreeMatcher(
         val winner = bestHolders(usable.map { UiNodeHolder(it) }, query) ?: return TreeMatch.None("not found")
         if (winner is Selection.Ambiguous) return TreeMatch.None("ambiguous")
         val node = (winner as Selection.Hit).node
-        if (node.password) return TreeMatch.Blocked("password field")
+        if (node.privateField) return TreeMatch.Blocked("password field")
         blocked(node)?.let { return it }
         if (!node.editable) return TreeMatch.None("not editable")
         return TreeMatch.FocusText(node)
@@ -73,7 +73,7 @@ class UiTreeMatcher(
     fun read(roots: List<UiNode>): TreeMatch.Read {
         val lines = flatten(roots)
             .map { it.node }
-            .filter { !it.password && it.text.isNotBlank() }
+            .filter { !it.privateField && it.text.isNotBlank() }
             .map { it.text.trim() }
             .distinct()
             .take(MAX_READ_LINES)

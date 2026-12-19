@@ -240,6 +240,40 @@ class OverlayController(
         pill.flash()
     }
 
+    /** Hide the pill and ripples for a full-display screenshot fallback. */
+    fun hideForCapture() {
+        if (!attached) return
+        pill.visibility = View.INVISIBLE
+        feedback.visibility = View.INVISIBLE
+    }
+
+    /** Restore the pill and ripples after a full-display screenshot fallback. */
+    fun restoreAfterCapture() {
+        if (!attached) return
+        pill.visibility = View.VISIBLE
+        feedback.visibility = View.VISIBLE
+        pill.alpha = 1f
+        feedback.alpha = 1f
+    }
+
+    /**
+     * Temporarily make the pill click-through so a synthetic gesture is not
+     * swallowed. Restore touchability after the gesture.
+     */
+    fun setPillTouchable(touchable: Boolean) {
+        if (!attached) return
+        val apply = Runnable {
+            if (!attached) return@Runnable
+            pillParams.flags = if (touchable) {
+                pillParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            } else {
+                pillParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            runCatching { windowManager.updateViewLayout(pill, pillParams) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+    }
+
     /**
      * Display or configuration callback.
      *

@@ -104,7 +104,6 @@ data class HomeActions(
     val onBrightness: () -> Unit,
     val onRestricted: () -> Unit,
     val onResetGuide: () -> Unit,
-    val onShowOverlay: () -> Unit,
     val onHideOverlay: () -> Unit,
     val onInstallFluid: () -> Unit,
 )
@@ -715,7 +714,7 @@ private val guide = listOf(
     ),
     GuideStep(
         "Accessibility service",
-        "Turn on VoxAI in Accessibility settings. That lets the floating pill, taps, typing, and scrolling work. The service does not read payment, banking, wallet, or password screens.",
+        "VoxAI runs 100% locally on this phone. It never sends screen content or audio off the device, and it only reads or acts while you are actively listening. Turn on VoxAI in Accessibility settings after you continue. The service does not read payment, banking, wallet, password, or verification screens.",
     ),
     GuideStep(
         "Overlay",
@@ -1136,6 +1135,12 @@ fun VoxDiagnostics(
             StatusLine("Vision", state.modelLine)
             StatusLine("Runtime", state.inferenceLine)
             StatusLine("Memory", state.ramLine.ifBlank { "Reading this phone" })
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "VoxAI runs 100% locally on this phone. It never sends screen content or audio off the device. It only reads the screen and performs actions while you are actively listening.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
             Spacer(Modifier.height(8.dp))
             VoxTextButton("Accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
             VoxTextButton("Microphone and notifications", actions.onPermissions, Modifier.fillMaxWidth())

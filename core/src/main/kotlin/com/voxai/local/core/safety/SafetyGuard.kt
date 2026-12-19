@@ -31,7 +31,7 @@ class SafetyGuard {
 
     /** Password nodes are always [ActionRisk.BLOCK]. Other nodes use their label and view id. */
     fun assessNode(node: UiNode): ActionRisk {
-        if (node.password) return ActionRisk.BLOCK
+        if (node.password || node.sensitive) return ActionRisk.BLOCK
         val blob = "${node.text} ${node.contentDescription} ${node.viewId.substringAfterLast('/')}"
         if (isPayment(blob) || isSecret(blob)) return ActionRisk.BLOCK
         if (isIrreversible(blob)) return ActionRisk.CONFIRM

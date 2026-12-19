@@ -20,13 +20,13 @@ sealed class CaptureResult {
 interface A11yBridge {
     /** `performGlobalAction`. [action] is an `AccessibilityService.GLOBAL_ACTION_*` value. */
     fun global(action: Int): Boolean
-    /** Active window as [UiNode]s. Password text is already blanked. */
+    /** Visible windows as [UiNode]s, topmost first. Password and sensitive text is blanked. */
     fun tree(): List<UiNode>
     /** Click [node], or tap its center when the live node refuses `ACTION_CLICK`. */
     fun click(node: UiNode): Boolean
     /** Dispatch a short tap and draw the ripple. The gesture is marked synthetic so it does not self-cancel. */
     fun tap(x: Int, y: Int): Boolean
-    /** Focus [node] and set its text. Password nodes return false and are not written. */
+    /** Focus [node] and set its text. Password and sensitive nodes return false and are not written. */
     fun setText(node: UiNode, text: String): Boolean
     /** Scroll the tree, or swipe if no scrollable node accepts the action. */
     fun scroll(direction: ScrollDirection): Boolean
@@ -42,6 +42,16 @@ interface A11yBridge {
     fun capture(): CaptureResult
     /** Display width and height in pixels, for mapping normalized coordinates. */
     fun screenSize(): Pair<Int, Int>
+    /** Window generation plus UI-tree hash used to detect a stale screen. */
+    fun fingerprint(): String
+    /** Increments on `TYPE_WINDOW_STATE_CHANGED`. */
+    fun windowGeneration(): Long
+    /** True when `KeyguardManager.isKeyguardLocked`. */
+    fun keyguardLocked(): Boolean
+    /** Block until the UI has been quiet for about 250 ms, or 2.5 s have passed. */
+    fun awaitSettle()
+    /** Current editor IME action, or 0 when unknown. */
+    fun imeAction(): Int
 }
 
 /** Foreground session that [com.voxai.local.runtime.VoxRuntime] can stop. */

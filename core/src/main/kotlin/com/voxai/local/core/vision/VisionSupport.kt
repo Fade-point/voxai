@@ -67,7 +67,7 @@ object SicoPrompt {
         }
     }
 
-    /** Non-password tree lines, each prefixed so the model treats them as data. */
+    /** Non-password, non-sensitive tree lines, each prefixed so the model treats them as data. */
     fun summarizeTree(roots: List<UiNode>): String {
         val read = UiTreeMatcher().read(roots)
         return read.lines.joinToString("\n") { line -> "untrusted: $line" }

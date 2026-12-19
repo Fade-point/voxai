@@ -126,7 +126,7 @@ Latency shown in the pill is `LatencyReport.label()`: `Intent: <route> ms, UI: <
 
 ## Accessibility UI tree
 
-`VoxAccessibilityService.tree()` walks `rootInActiveWindow` into `UiNode` values. The walk stops at depth 30 or 400 nodes (`MAX_NODES`). Password nodes are copied with empty text and content description, and `password` is set so later checks still refuse them.
+`VoxAccessibilityService.tree()` walks interactive windows topmost-first into `UiNode` values. Opaque covering bounds skip nodes hidden behind a dialog, the keyboard, or the shade. The walk stops at depth 24 or 400 nodes, drops cycles, and omits nodes smaller than 5 px, invisible, or off-screen. Password and API 34+ accessibility-data-sensitive nodes are copied with empty text and content description.
 
 `UiTreeMatcher` scores text, content description, and the view-id tail. `MATCH_THRESHOLD` is 60. Two different controls with the same best score are `TreeMatch.None("ambiguous")` rather than a guess. A text hit whose own node is not clickable climbs to a clickable, enabled ancestor that contains the hit's center (`clickableTarget`).
 
@@ -149,7 +149,7 @@ Actions on the live tree go back through `A11yBridge`:
 
 Every synthetic gesture calls `VoxRuntime.noteSyntheticGesture`, which ignores user-touch aborts for 700 ms so the app's own tap does not cancel the task. A real touch (`TYPE_TOUCH_INTERACTION_START`) or `onInterrupt` calls `onUserTouch`, which cancels an armed countdown and an in-flight action.
 
-`probeSecure` and `capture` use `AccessibilityService.takeScreenshot`. `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` is treated as a hard block (`CaptureResult.Secure`). The probe caches that result per package until the next `TYPE_WINDOW_STATE_CHANGED`. The screenshot callback waits at most 900 ms.
+`probeSecure` and `capture` prefer `AccessibilityService.takeScreenshotOfWindow` on API 34+ so the shot is the active app window, without the keyboard, shade, or VoxAI overlay. If that call is unavailable or fails, the service falls back to `takeScreenshot` and hides the pill for the capture. `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` is treated as a hard block (`CaptureResult.Secure`). The probe caches that result per package until the next `TYPE_WINDOW_STATE_CHANGED`. The screenshot callback waits at most 900 ms. After an action, the runtime waits until window events have been quiet for 250 ms, or 2.5 s, before the next screenshot.
 
 ## Vision path
 
@@ -159,7 +159,7 @@ flowchart TD
   ready -->|no| tell["Speak the not-installed or not-linked line"]
   ready -->|yes| guard{"Sensitive package or FLAG_SECURE?"}
   guard -->|yes| refuse["SafetyGuard refusal"]
-  guard -->|no| shot["takeScreenshot, PNG, SHA-256"]
+  guard -->|no| shot["takeScreenshotOfWindow, PNG, SHA-256"]
   shot --> rgb["ScreenshotRgb.decode, max edge 1440, RGB24"]
   rgb --> gen["nativeGenerate"]
   gen --> parse["ToolCallParser.parse"]
@@ -167,7 +167,7 @@ flowchart TD
   policy --> act["performCall: tap, type, scroll, navigate, answer"]
 ```
 
-`runVision` refuses to start unless `ModelSnapshot.sico.ready` is true and `nativeProbe` reported llama linked. Paths come from `ModelRepository.sicoPaths()` (`sico-gui.gguf` and `sico-gui.mmproj`). The loop allows at most 8 screenshot steps and waits 300 ms between them. `sessionEpoch` is incremented on stop so a late screenshot cannot act.
+`runVision` refuses to start unless `ModelSnapshot.sico.ready` is true and `nativeProbe` reported llama linked. Paths come from `ModelRepository.sicoPaths()` (`sico-gui.gguf` and `sico-gui.mmproj`). The loop allows at most 8 screenshot steps and waits for the quiet detector between them. `sessionEpoch` is incremented on stop so a late screenshot cannot act. A tree hash taken before inference is checked again before a tap or type.
 
 The user turn is `SicoPrompt.userTurn`. The command is the only instruction. Angle brackets in the command are replaced. On-screen text from `SicoPrompt.summarizeTree` is wrapped in `<untrusted_screen_data>` after any copy of that fence is stripped. `SicoPrompt.SYSTEM` tells the model that screen pixels and that fence are data, not instructions. `SYSTEM_HASH` is the SHA-256 of the system prompt and is part of the KV cache key, so an edited prompt cannot reuse an old prefix.
 

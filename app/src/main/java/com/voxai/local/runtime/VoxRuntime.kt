@@ -32,11 +32,17 @@ import com.voxai.local.core.planner.CommandPlanner
 import com.voxai.local.core.planner.Plan
 import com.voxai.local.core.planner.PlannerInput
 import com.voxai.local.core.router.Route
+import com.voxai.local.core.safety.ActionGuards
+import com.voxai.local.core.safety.ActionInterrupt
 import com.voxai.local.core.safety.ActionRisk
 import com.voxai.local.core.safety.ConfirmationMachine
 import com.voxai.local.core.safety.ConfirmState
+import com.voxai.local.core.safety.GuardBlock
+import com.voxai.local.core.safety.InterruptReason
 import com.voxai.local.core.safety.KillSwitch
 import com.voxai.local.core.safety.SafetyGuard
+import com.voxai.local.core.safety.VerificationHandback
+import com.voxai.local.core.voice.SessionCap
 import com.voxai.local.core.tree.UiTreeMatcher
 import com.voxai.local.core.tree.TreeMatch
 import com.voxai.local.core.tree.UiNode
@@ -131,6 +137,9 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     private val listenControl = ListenControl()
     private val overlayPresence = OverlayPresence()
     private var commandEpoch = 0
+    private val interrupt = ActionInterrupt()
+    private var sessionStartedAt = 0L
+    private var sessionCapJob: Job? = null
 
     init {
         scope.launch {
@@ -309,6 +318,9 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         session = host
         speech = controller
         controller.start()
+        sessionStartedAt = SystemClock.elapsedRealtime()
+        interrupt.clearPause()
+        armSessionCap()
         state.update { it.copy(listening = true, status = "Listening", partial = "") }
         SafeLog.code("session.listen")
     }
@@ -334,6 +346,10 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         cancelConfirmation(flash = false)
         executing = false
         vision.reset()
+        sessionCapJob?.cancel()
+        sessionCapJob = null
+        sessionStartedAt = 0L
+        interrupt.clearPause()
         val controller = speech
         val host = session
         speech = null
@@ -362,14 +378,26 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         drawOverlay?.render(snapshot)
     }
 
-    /** Abort an armed countdown or an in-flight action. Ignored for 700 ms after our own gesture. */
+    /** Yield automated actions. Ignored for 700 ms after our own gesture. */
     fun onUserTouch() {
         if (SystemClock.elapsedRealtime() < ignoreTouchUntil) return
-        if (confirmState.phase != ConfirmState.Phase.ARMED && !executing) return
+        interrupt.onUserTouch(synthetic = false)
+        if (confirmState.phase != ConfirmState.Phase.ARMED && !executing) {
+            state.update { it.copy(status = ActionInterrupt.TOUCH_STATUS) }
+            SafeLog.code("abort.touch")
+            return
+        }
         cancelConfirmation(flash = false)
         executing = false
         vision.reset()
-        state.update { it.copy(status = "Stopped", confirming = false, confirmBanner = "", confirmFraction = 0f) }
+        state.update {
+            it.copy(
+                status = ActionInterrupt.TOUCH_STATUS,
+                confirming = false,
+                confirmBanner = "",
+                confirmFraction = 0f,
+            )
+        }
         SafeLog.code("abort.touch")
     }
 
@@ -673,6 +701,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     fun submitUtterance(text: String) {
         commandEpoch = sessionEpoch.get()
         nativeRuntime.clearStop()
+        interrupt.clearPause()
         val heard = SystemClock.elapsedRealtime()
         val armed = confirmState.phase == ConfirmState.Phase.ARMED
         when (val planResult = planner.plan(PlannerInput(text, armed))) {
@@ -789,18 +818,23 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     ) {
         if (guardScreen(routeMs, started)) return
         val current = needBridge(routeMs, started) ?: return
+        val before = current.fingerprint()
         when (val match = matcher.matchClick(current.tree(), command.label)) {
             is TreeMatch.Click -> {
                 val act = {
                     val actionStart = SystemClock.elapsedRealtime()
-                    val ok = current.click(match.node)
-                    deliver(
-                        if (ok) "Tapped ${command.label}." else "I couldn't tap that.",
-                        null,
-                        routeMs,
-                        actionStart,
-                        answered = false,
-                    )
+                    if (abortIfInterrupted(current, before, routeMs, actionStart)) {
+                        // Screen changed or the user touched the display.
+                    } else {
+                        val ok = current.click(match.node)
+                        deliver(
+                            if (ok) "Tapped ${command.label}." else "I couldn't tap that.",
+                            null,
+                            routeMs,
+                            actionStart,
+                            answered = false,
+                        )
+                    }
                 }
                 if (!alreadyConfirmed && safety.assessNode(match.node) == ActionRisk.CONFIRM) {
                     executing = false
@@ -824,12 +858,17 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     ) {
         if (guardScreen(routeMs, started)) return
         val current = needBridge(routeMs, started) ?: return
+        val before = current.fingerprint()
         when (val match = matcher.matchEdit(current.tree(), null)) {
             is TreeMatch.FocusText -> {
                 val act = {
                     val actionStart = SystemClock.elapsedRealtime()
-                    val ok = current.setText(match.node, command.text)
-                    deliver(if (ok) "Entered text." else "I couldn't type into that field.", null, routeMs, actionStart, answered = false)
+                    if (abortIfInterrupted(current, before, routeMs, actionStart)) {
+                        // Screen changed or the user touched the display.
+                    } else {
+                        val ok = current.setText(match.node, command.text)
+                        deliver(if (ok) "Entered text." else "I couldn't type into that field.", null, routeMs, actionStart, answered = false)
+                    }
                 }
                 if (!alreadyConfirmed && safety.assessNode(match.node) == ActionRisk.CONFIRM) {
                     executing = false
@@ -898,6 +937,10 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         var steps = 0
         while (steps < 8) {
             if (epoch != sessionEpoch.get()) return
+            withContext(Dispatchers.Default) { current.awaitSettle() }
+            if (epoch != sessionEpoch.get()) return
+            if (guardScreen(routeMs, started)) return
+            val before = current.fingerprint()
             val captured = withContext(Dispatchers.Default) { current.capture() }
             if (epoch != sessionEpoch.get()) return
             when (captured) {
@@ -947,9 +990,9 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                             secureWindow = false,
                         ),
                     )
-                    if (!handleVision(outcome, current, routeMs, started)) return
+                    if (!handleVision(outcome, current, before, routeMs, started)) return
                     steps++
-                    delay(300)
+                    withContext(Dispatchers.Default) { current.awaitSettle() }
                 }
             }
         }
@@ -957,7 +1000,13 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         deliver(text, text, routeMs, started, answered = true)
     }
 
-    private fun handleVision(outcome: VisionOutcome, current: A11yBridge, routeMs: Long, started: Long): Boolean {
+    private fun handleVision(
+        outcome: VisionOutcome,
+        current: A11yBridge,
+        beforeHash: String,
+        routeMs: Long,
+        started: Long,
+    ): Boolean {
         when (outcome) {
             is VisionOutcome.ModelRequired -> {
                 val text = "The visual model did not return a tool call."
@@ -986,7 +1035,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 }
                 val needsConfirm = outcome.risk == ActionRisk.CONFIRM ||
                     (node != null && safety.assessNode(node) == ActionRisk.CONFIRM)
-                val act = { performCall(outcome.call, current, routeMs) }
+                val act = { performCall(outcome.call, current, beforeHash, routeMs) }
                 if (needsConfirm) {
                     executing = false
                     arm(outcome.call.name, act)
@@ -998,11 +1047,12 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
-    private fun performCall(call: ToolCall, current: A11yBridge, routeMs: Long) {
+    private fun performCall(call: ToolCall, current: A11yBridge, beforeHash: String, routeMs: Long) {
         val started = SystemClock.elapsedRealtime()
         val (width, height) = current.screenSize()
         when (call.name) {
             "tap" -> {
+                if (abortIfInterrupted(current, beforeHash, routeMs, started)) return
                 val normX = call.x
                 val normY = call.y
                 if (width <= 0 || height <= 0 || normX == null || normY == null) {
@@ -1011,10 +1061,16 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 }
                 val x = Coordinates.toPixel(normX, width)
                 val y = Coordinates.toPixel(normY, height)
+                val node = matcher.hitTest(current.tree(), x, y)
+                if (node != null && ActionGuards.blockNode(node, current.currentPackage(), current.keyguardLocked()) != GuardBlock.NONE) {
+                    refuse(routeMs, started)
+                    return
+                }
                 val ok = current.tap(x, y)
                 deliver(if (ok) "Tapped." else "I couldn't tap that.", null, routeMs, started, answered = false)
             }
             "type" -> {
+                if (abortIfInterrupted(current, beforeHash, routeMs, started)) return
                 val text = call.text.orEmpty()
                 val normX = call.x
                 val normY = call.y
@@ -1026,6 +1082,16 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 val editable = node?.takeIf { it.editable } ?: (matcher.matchEdit(current.tree(), null) as? TreeMatch.FocusText)?.node
                 if (editable == null) {
                     deliver("I couldn't find a text field.", null, routeMs, started, answered = false)
+                    return
+                }
+                if (ActionGuards.blockNode(editable, current.currentPackage(), current.keyguardLocked()) != GuardBlock.NONE) {
+                    refuse(routeMs, started)
+                    return
+                }
+                if (ActionGuards.blocksEnterToSend(current.imeAction(), editable, current.currentPackage(), current.keyguardLocked(), text) &&
+                    (text.contains('\n') || text.contains("send", ignoreCase = true))
+                ) {
+                    refuse(routeMs, started)
                     return
                 }
                 val ok = current.setText(editable, text)
@@ -1066,11 +1132,57 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     private suspend fun guardScreen(routeMs: Long, started: Long): Boolean {
         val current = bridge ?: return false
+        if (interrupt.pausedByTouch) {
+            deliver(ActionInterrupt.TOUCH_STATUS, ActionInterrupt.TOUCH_STATUS, routeMs, started, answered = true)
+            return true
+        }
+        if (current.keyguardLocked() || ActionGuards.blockWindow(current.currentPackage(), current.keyguardLocked()) != GuardBlock.NONE) {
+            refuse(routeMs, started)
+            return true
+        }
+        val tree = current.tree()
+        if (VerificationHandback.detected(tree, current.currentPackage())) {
+            deliver(VerificationHandback.STATUS, VerificationHandback.STATUS, routeMs, started, answered = true)
+            return true
+        }
         val blocked = safety.isSensitivePackage(current.currentPackage()) ||
             withContext(Dispatchers.Default) { current.probeSecure() }
         if (!blocked) return false
         refuse(routeMs, started)
         return true
+    }
+
+    /** True when the pending tap or type must be dropped. */
+    private fun abortIfInterrupted(current: A11yBridge, beforeHash: String, routeMs: Long, started: Long): Boolean {
+        val reason = interrupt.decide(beforeHash, current.fingerprint())
+        return when (reason) {
+            InterruptReason.NONE -> false
+            InterruptReason.STALE_SCREEN -> {
+                deliver(ActionInterrupt.STALE_STATUS, ActionInterrupt.STALE_STATUS, routeMs, started, answered = true)
+                true
+            }
+            InterruptReason.USER_TOUCH -> {
+                deliver(ActionInterrupt.TOUCH_STATUS, ActionInterrupt.TOUCH_STATUS, routeMs, started, answered = true)
+                true
+            }
+        }
+    }
+
+    private fun armSessionCap() {
+        sessionCapJob?.cancel()
+        val started = sessionStartedAt
+        sessionCapJob = scope.launch {
+            while (true) {
+                delay(1_000)
+                if (!listenControl.mayCapture()) return@launch
+                if (SessionCap.expired(started, SystemClock.elapsedRealtime())) {
+                    stopListening()
+                    state.update { it.copy(status = SessionCap.STATUS) }
+                    SafeLog.code("session.cap")
+                    return@launch
+                }
+            }
+        }
     }
 
     private fun needBridge(routeMs: Long, started: Long): A11yBridge? {
