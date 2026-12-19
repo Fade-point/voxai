@@ -1096,9 +1096,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                     refuse(routeMs, started)
                     return
                 }
-                if (ActionGuards.blocksEnterToSend(current.imeAction(), editable, current.currentPackage(), current.keyguardLocked(), text) &&
-                    (text.contains('\n') || text.contains("send", ignoreCase = true))
-                ) {
+                if (ActionGuards.blocksTypedSubmit(text, current.imeAction(), editable, current.currentPackage(), current.keyguardLocked())) {
                     refuse(routeMs, started)
                     return
                 }

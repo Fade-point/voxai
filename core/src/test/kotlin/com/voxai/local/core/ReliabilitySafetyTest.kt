@@ -128,6 +128,36 @@ class ReliabilitySafetyTest {
                 false,
             ),
         )
+        assertFalse(
+            ActionGuards.blocksTypedSubmit(
+                "I'll send the file tomorrow",
+                ActionGuards.IME_ACTION_SEND,
+                sendField,
+                "com.android.chrome",
+                false,
+            ),
+        )
+        assertFalse(ActionGuards.typedTextSubmits("I'll send the file tomorrow"))
+        assertTrue(ActionGuards.typedTextSubmits("hello\n"))
+        assertTrue(ActionGuards.typedTextSubmits("hello\r"))
+        assertTrue(
+            ActionGuards.blocksTypedSubmit(
+                "hello\n",
+                ActionGuards.IME_ACTION_SEND,
+                sendField,
+                "com.android.chrome",
+                false,
+            ),
+        )
+        assertTrue(
+            ActionGuards.blocksTypedSubmit(
+                "delete this\r",
+                ActionGuards.IME_ACTION_DONE,
+                sendField,
+                "com.android.chrome",
+                false,
+            ),
+        )
 
         assertTrue(ActionGuards.readbackMatches("hello", "hello"))
         assertTrue(ActionGuards.readbackMatches("hello", "say hello"))

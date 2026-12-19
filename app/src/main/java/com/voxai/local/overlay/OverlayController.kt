@@ -834,6 +834,10 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     fun render(state: VoxUiState) {
         listening = state.listening
         applyListenChrome()
+        if (state.confirming && expand.expandForConfirm()) {
+            applyExpand()
+            onExpandChanged?.invoke()
+        }
         waveform.listening = state.listening && !state.confirming
         waveform.level = if (state.listening) state.micLevel else 0f
         transcript.text = when {

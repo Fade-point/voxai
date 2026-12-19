@@ -107,6 +107,24 @@ object ActionGuards {
         return sendAction || sensitiveWording
     }
 
+    /** True when typed text itself submits with Enter. */
+    fun typedTextSubmits(text: String): Boolean = text.contains('\n') || text.contains('\r')
+
+    /**
+     * Block typing only when the text would submit Enter-to-Send.
+     * Harmless prose that merely contains "send" is allowed.
+     */
+    fun blocksTypedSubmit(
+        text: String,
+        imeAction: Int,
+        node: UiNode?,
+        packageName: String,
+        keyguardLocked: Boolean,
+    ): Boolean {
+        if (!typedTextSubmits(text)) return false
+        return blocksEnterToSend(imeAction, node, packageName, keyguardLocked, text)
+    }
+
     /** True when [committed] matches [expected] after a set-text or InputConnection write. */
     fun readbackMatches(expected: String, committed: String): Boolean {
         if (expected.isEmpty()) return committed.isEmpty()

@@ -49,6 +49,17 @@ class OverlayExpandMachine {
     }
 
     /**
+     * Force the full pill open so a five-second confirmation can show the
+     * banner, countdown, and Stop. Returns true when the phase changed.
+     */
+    fun expandForConfirm(): Boolean {
+        if (phase == OverlayExpandPhase.EXPANDED) return false
+        phase = OverlayExpandPhase.EXPANDED
+        dragging = false
+        return true
+    }
+
+    /**
      * Waveform tap. [movedPastSlop] is true when this gesture dragged.
      * Returns true when the phase changed.
      */

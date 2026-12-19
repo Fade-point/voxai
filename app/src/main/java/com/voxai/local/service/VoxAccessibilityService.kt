@@ -50,6 +50,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -76,6 +77,8 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
     private val settle = ScreenSettleDetector()
     private val generation = AtomicLong(0)
     private var identitySeq = 1
+    private var restoreTouchabilityWatchdog = Runnable { }
+    private val gestureTouchRestoreMs = 600L
 
     override fun onCreateInputMethod(): InputMethod = InputMethod(this)
 
@@ -193,9 +196,7 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
 
     override fun setText(node: UiNode, text: String): Boolean {
         if (refuseNode(node)) return false
-        if (ActionGuards.blocksEnterToSend(imeAction(), node, currentPackage(), keyguardLocked(), text) &&
-            text.contains('\n')
-        ) {
+        if (ActionGuards.blocksTypedSubmit(text, imeAction(), node, currentPackage(), keyguardLocked())) {
             return false
         }
         runtime.noteSyntheticGesture()
@@ -499,16 +500,18 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
     private fun findLive(target: UiNode, clickable: Boolean): AccessibilityNodeInfo? {
         val listed = windows
         if (!listed.isNullOrEmpty()) {
-            for (window in listed.sortedByDescending { it.layer }) {
-                val root = window.root
-                window.recycle()
-                if (root == null) continue
-                try {
-                    val found = findMatching(root, target, clickable)
-                    if (found != null) return found
-                } finally {
-                    root.recycle()
+            try {
+                for (window in listed.sortedByDescending { it.layer }) {
+                    val root = window.root ?: continue
+                    try {
+                        val found = findMatching(root, target, clickable)
+                        if (found != null) return found
+                    } finally {
+                        root.recycle()
+                    }
                 }
+            } finally {
+                listed.forEach { window -> runCatching { window.recycle() } }
             }
         }
         val root = rootInActiveWindow ?: return null
@@ -597,10 +600,37 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
 
     private fun dispatchPassthrough(gesture: GestureDescription): Boolean {
         overlays?.setPillTouchable(false)
+        val restored = AtomicBoolean(false)
+        fun restoreTouchability() {
+            if (restored.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(restoreTouchabilityWatchdog)
+                overlays?.setPillTouchable(true)
+            }
+        }
+        restoreTouchabilityWatchdog = Runnable { restoreTouchability() }
         return try {
-            dispatchGesture(gesture, null, null)
-        } finally {
-            overlays?.setPillTouchable(true)
+            val accepted = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        restoreTouchability()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        restoreTouchability()
+                    }
+                },
+                mainHandler,
+            )
+            if (!accepted) {
+                restoreTouchability()
+            } else {
+                mainHandler.postDelayed(restoreTouchabilityWatchdog, gestureTouchRestoreMs)
+            }
+            accepted
+        } catch (_: Exception) {
+            restoreTouchability()
+            false
         }
     }
 

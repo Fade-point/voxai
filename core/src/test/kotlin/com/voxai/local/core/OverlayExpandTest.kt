@@ -49,6 +49,14 @@ class OverlayExpandTest {
         machine.onShow()
         assertEquals(OverlayExpandPhase.COLLAPSED, machine.phase)
 
+        assertTrue(machine.expandForConfirm())
+        assertEquals(OverlayExpandPhase.EXPANDED, machine.phase)
+        assertTrue(machine.expanded)
+        assertFalse(machine.expandForConfirm())
+        assertEquals(OverlayExpandPhase.EXPANDED, machine.phase)
+        machine.onDismiss()
+        assertEquals(OverlayExpandPhase.COLLAPSED, machine.phase)
+
         assertEquals(0f, MicLevel.fromRms(0.0), 0.001f)
         assertTrue(MicLevel.fromRmsDb(8f) > MicLevel.fromRmsDb(0f))
         val smoothed = MicLevel.smooth(0.1f, 1f)
