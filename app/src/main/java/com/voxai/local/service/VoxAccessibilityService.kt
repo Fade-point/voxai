@@ -61,13 +61,16 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
         tornDown = false
         val overlay = OverlayController(this, OverlayWindowKind.ACCESSIBILITY)
         overlay.onStop = { runtime.stopListening() }
+        overlay.onClose = { runtime.closeOverlay() }
         overlays = overlay
         lastWidthDp = resources.configuration.screenWidthDp
         lastHeightDp = resources.configuration.screenHeightDp
         runtime.bridge = this
         runtime.overlayHost = this
         runtime.onAccessibilityChanged(true)
-        mainHandler.post { ensureOverlay() }
+        mainHandler.post {
+            if (runtime.overlayMayAttach()) ensureOverlay()
+        }
         scope.launch {
             runtime.state.collect { snapshot -> overlays?.render(snapshot) }
         }
@@ -224,9 +227,14 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
 
     override fun ensureOverlay() {
         val overlay = overlays ?: return
+        if (!runtime.overlayMayAttach()) {
+            hideOverlay()
+            return
+        }
         if (overlay.attachNow()) {
             overlayAttempts = 0
             retryPosted = false
+            mainHandler.removeCallbacks(retryAttach)
             runtime.onOverlayShown(accessibility = true, detail = "accessibility-overlay")
             overlay.render(runtime.state.value)
             return
@@ -238,14 +246,32 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
         if (retryPosted) return
         retryPosted = true
         overlayAttempts += 1
-        mainHandler.postDelayed({
-            retryPosted = false
-            if (!tornDown) ensureOverlay()
-        }, 200L * overlayAttempts)
+        mainHandler.postDelayed(retryAttach, 200L * overlayAttempts)
     }
 
     override fun refreshOverlay() {
-        overlays?.onScreenChanged()
+        if (!runtime.overlayMayAttach()) {
+            hideOverlay()
+            return
+        }
+        overlays?.syncToDisplay()
+    }
+
+    override fun hideOverlay() {
+        overlayAttempts = 0
+        retryPosted = false
+        mainHandler.removeCallbacks(retryAttach)
+        overlays?.detach()
+        runtime.onOverlayHidden()
+    }
+
+    override fun renderOverlay(state: com.voxai.local.ui.VoxUiState) {
+        overlays?.render(state)
+    }
+
+    private val retryAttach = Runnable {
+        retryPosted = false
+        if (!tornDown && runtime.overlayMayAttach()) ensureOverlay()
     }
 
     override fun screenSize(): Pair<Int, Int> {
@@ -275,7 +301,7 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
             val sizeChanged = newConfig.screenWidthDp != lastWidthDp || newConfig.screenHeightDp != lastHeightDp
             lastWidthDp = newConfig.screenWidthDp
             lastHeightDp = newConfig.screenHeightDp
-            if (sizeChanged) overlays?.onScreenChanged()
+            if (sizeChanged && runtime.overlayMayAttach()) overlays?.syncToDisplay()
             overlays?.applyTheme(newConfig)
         }
 

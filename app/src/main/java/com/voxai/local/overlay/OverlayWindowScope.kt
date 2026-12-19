@@ -53,4 +53,7 @@ class OverlayWindowScope : LifecycleOwner, ViewModelStoreOwner, SavedStateRegist
         models.clear()
         destroyed = true
     }
+
+    /** True after [destroy]. A new scope must be created before the next attach. */
+    fun isDestroyed(): Boolean = destroyed
 }

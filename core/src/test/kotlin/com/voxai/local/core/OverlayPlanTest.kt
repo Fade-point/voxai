@@ -120,5 +120,9 @@ class OverlayPlanTest {
         assertTrue(OverlayFlag.NOT_FOCUSABLE in OverlayWindows.pillFlags())
         assertTrue(OverlayFlag.LAYOUT_IN_SCREEN in OverlayWindows.feedbackFlags())
         assertTrue(OverlayFlag.TRANSLUCENT in OverlayWindows.pillFlags())
+        assertTrue(com.voxai.local.core.overlay.OverlayTouch.pillReceivesTaps())
+        assertTrue(com.voxai.local.core.overlay.OverlayTouch.feedbackPassesTouchesThrough())
+        assertFalse(com.voxai.local.core.overlay.OverlayTouch.pillShowsListening(listening = true, stopped = true))
+        assertTrue(com.voxai.local.core.overlay.OverlayTouch.pillShowsListening(listening = true, stopped = false))
     }
 }

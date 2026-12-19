@@ -4,12 +4,15 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.drawable.RippleDrawable
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.text.TextUtils
@@ -26,8 +29,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import com.voxai.local.R
 import com.voxai.local.core.overlay.OverlayDisplay
+import com.voxai.local.core.overlay.OverlayDisplaySync
 import com.voxai.local.core.overlay.OverlayFlag
 import com.voxai.local.core.overlay.OverlayPlacement
+import com.voxai.local.core.overlay.OverlaySyncAction
 import com.voxai.local.core.overlay.OverlayWindowKind
 import com.voxai.local.core.overlay.OverlayWindows
 import com.voxai.local.core.theme.FeedbackMarks
@@ -57,7 +62,7 @@ class OverlayController(
     private var windowManager = context.getSystemService(WindowManager::class.java)
     private val pill = PillView(context)
     private val feedback = FeedbackView(context)
-    private val scope = OverlayWindowScope()
+    private var scope = OverlayWindowScope()
     private val pillParams = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, touchable = true)
     private val feedbackParams = overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, touchable = false)
     private var attached = false
@@ -70,21 +75,31 @@ class OverlayController(
     private var appliedDark: Boolean? = null
     private var lastState: VoxUiState? = null
     private var display = fallbackDisplay()
+    private var lastDisplayId = Display.DEFAULT_DISPLAY
+    private var displayListenerRegistered = false
+    private var layoutListenerRegistered = false
     private var rebinding = false
+    private var lastPillX = Int.MIN_VALUE
+    private var lastPillY = Int.MIN_VALUE
+    private var lastPillWidth = Int.MIN_VALUE
+    private var lastPillHeight = Int.MIN_VALUE
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val themeStore = ThemeStore(context)
     private var stopThemeListen: (() -> Unit)? = null
     private val displays = context.getSystemService(DisplayManager::class.java)
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) {
-            if (attached) onScreenChanged()
+            if (attached) syncToDisplay()
         }
         override fun onDisplayChanged(displayId: Int) {
-            if (attached && displayId == Display.DEFAULT_DISPLAY) onScreenChanged()
+            if (attached && displayId == Display.DEFAULT_DISPLAY) syncToDisplay()
         }
     }
     /** Invoked by the pill Stop button. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
+    /** Invoked by the pill Close button. Stops listening and dismisses the overlay. */
+    var onClose: (() -> Unit)? = null
     /** Last attach failure code, empty when the windows are up. */
     var failureCode: String = ""
         private set
@@ -104,9 +119,11 @@ class OverlayController(
         if (attached) return true
         if (!listenersReady) {
             pill.onStop = { onStop?.invoke() }
+            pill.onClose = { onClose?.invoke() }
             pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
             listenersReady = true
         }
+        if (scope.isDestroyed()) scope = OverlayWindowScope()
         scope.attach(pill)
         scope.attach(feedback)
         pill.visibility = View.VISIBLE
@@ -120,6 +137,7 @@ class OverlayController(
         pillParams.y = layout.y
         pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
         pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        rememberLayout()
         return try {
             windowManager.addView(feedback, feedbackParams)
             try {
@@ -130,9 +148,15 @@ class OverlayController(
             }
             attached = true
             failureCode = ""
-            displays?.registerDisplayListener(displayListener, pill.handler)
-            pill.addOnLayoutChangeListener(layoutListener)
+            pill.isClickable = true
+            pill.isFocusable = false
+            feedback.isClickable = false
+            feedback.isFocusable = false
+            feedback.isEnabled = false
+            registerDisplayListener()
+            registerLayoutListener()
             pill.post { centerIfNeeded() }
+            lastState?.let { render(it) }
             true
         } catch (error: RuntimeException) {
             attached = false
@@ -144,14 +168,18 @@ class OverlayController(
 
     /** Remove both windows. The theme listener stays until [release]. */
     fun detach() {
-        runCatching { displays?.unregisterDisplayListener(displayListener) }
-        pill.removeOnLayoutChangeListener(layoutListener)
+        unregisterDisplayListener()
+        unregisterLayoutListener()
         if (attached) {
             runCatching { windowManager.removeView(pill) }
             runCatching { windowManager.removeView(feedback) }
             attached = false
         }
         scope.destroy()
+        lastPillX = Int.MIN_VALUE
+        lastPillY = Int.MIN_VALUE
+        lastPillWidth = Int.MIN_VALUE
+        lastPillHeight = Int.MIN_VALUE
     }
 
     /** Stop the theme listener as well. Used when the host service is going away. */
@@ -165,12 +193,20 @@ class OverlayController(
     fun render(state: VoxUiState) {
         lastState = state
         if (!attached) return
-        val dark = themeStore.current().resolveDark(isSystemDark(context.resources.configuration.uiMode))
-        if (appliedDark != dark) applyTheme()
-        pill.render(state)
-        if (state.flashToken != feedback.flashToken) {
-            feedback.flash(state.flashToken)
+        val apply = Runnable {
+            if (!attached) return@Runnable
+            try {
+                val dark = themeStore.current().resolveDark(isSystemDark(context.resources.configuration.uiMode))
+                if (appliedDark != dark) applyTheme()
+                pill.render(state)
+                if (state.flashToken != feedback.flashToken) {
+                    feedback.flash(state.flashToken)
+                }
+            } catch (_: RuntimeException) {
+                SafeLog.code("overlay.render.fail")
+            }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
     }
 
     /** Recolor the pill for the saved theme and this configuration. Does not move it. */
@@ -198,6 +234,31 @@ class OverlayController(
         pill.flash()
     }
 
+    /**
+     * Display or configuration callback.
+     *
+     * Noisy refresh-rate and brightness events are ignored. Inset changes move
+     * the existing windows. A cover-to-inner size change rebinds once.
+     */
+    fun syncToDisplay(): OverlaySyncAction {
+        if (rebinding) return OverlaySyncAction.IGNORE
+        val previous = display
+        val previousId = lastDisplayId
+        refreshDisplay()
+        val action = OverlayDisplaySync.decide(previous, display, previousId, lastDisplayId)
+        when (action) {
+            OverlaySyncAction.IGNORE -> Unit
+            OverlaySyncAction.REPOSITION -> {
+                if (attached) {
+                    autoCenter = true
+                    centerIfNeeded()
+                }
+            }
+            OverlaySyncAction.REBIND -> onScreenChanged()
+        }
+        return action
+    }
+
     /** Drop the windows and add them again on the display that is on now. */
     fun onScreenChanged() {
         if (rebinding) return
@@ -206,8 +267,8 @@ class OverlayController(
             autoCenter = true
             feedback.clear()
             if (!attached) return
-            pill.removeOnLayoutChangeListener(layoutListener)
-            runCatching { displays?.unregisterDisplayListener(displayListener) }
+            unregisterLayoutListener()
+            unregisterDisplayListener()
             runCatching { windowManager.removeView(pill) }
             runCatching { windowManager.removeView(feedback) }
             attached = false
@@ -218,22 +279,73 @@ class OverlayController(
         }
     }
 
-    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        centerIfNeeded()
+    private val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        val widthChanged = (right - left) != (oldRight - oldLeft)
+        val heightChanged = (bottom - top) != (oldBottom - oldTop)
+        if (autoCenter || widthChanged || heightChanged) centerIfNeeded()
     }
 
     private fun centerIfNeeded() {
         if (!attached || !autoCenter) return
         refreshDisplay()
-        val layout = OverlayPlacement.center(display, pill.width, pill.height)
-        if (pill.width == 0 || pill.height == 0) {
-            pillParams.width = layout.widthPx
-            pillParams.height = layout.heightPx
+        val measuredWidth = pill.width
+        val measuredHeight = pill.height
+        val layout = OverlayPlacement.center(display, measuredWidth, measuredHeight)
+        val unmeasured = measuredWidth <= 0 || measuredHeight <= 0
+        val nextWidth = if (unmeasured) layout.widthPx else WindowManager.LayoutParams.WRAP_CONTENT
+        val nextHeight = if (unmeasured) layout.heightPx else WindowManager.LayoutParams.WRAP_CONTENT
+        if (!OverlayDisplaySync.layoutChanged(
+                lastPillX,
+                lastPillY,
+                lastPillWidth,
+                lastPillHeight,
+                layout.x,
+                layout.y,
+                nextWidth,
+                nextHeight,
+            )
+        ) {
+            if (!unmeasured) autoCenter = false
+            return
         }
+        pillParams.width = nextWidth
+        pillParams.height = nextHeight
         pillParams.x = layout.x
         pillParams.y = layout.y
         val updated = runCatching { windowManager.updateViewLayout(pill, pillParams) }.isSuccess
-        if (updated && pill.width > 0 && pill.height > 0) autoCenter = false
+        if (updated) rememberLayout()
+        if (updated && !unmeasured) autoCenter = false
+    }
+
+    private fun rememberLayout() {
+        lastPillX = pillParams.x
+        lastPillY = pillParams.y
+        lastPillWidth = pillParams.width
+        lastPillHeight = pillParams.height
+    }
+
+    private fun registerDisplayListener() {
+        if (displayListenerRegistered) return
+        displays?.registerDisplayListener(displayListener, pill.handler)
+        displayListenerRegistered = displays != null
+    }
+
+    private fun unregisterDisplayListener() {
+        if (!displayListenerRegistered) return
+        runCatching { displays?.unregisterDisplayListener(displayListener) }
+        displayListenerRegistered = false
+    }
+
+    private fun registerLayoutListener() {
+        if (layoutListenerRegistered) return
+        pill.addOnLayoutChangeListener(layoutListener)
+        layoutListenerRegistered = true
+    }
+
+    private fun unregisterLayoutListener() {
+        if (!layoutListenerRegistered) return
+        pill.removeOnLayoutChangeListener(layoutListener)
+        layoutListenerRegistered = false
     }
 
     private fun drag(event: MotionEvent): Boolean {
@@ -260,7 +372,20 @@ class OverlayController(
                 )
                 pillParams.x = layout.x
                 pillParams.y = layout.y
-                runCatching { windowManager.updateViewLayout(pill, pillParams) }
+                if (OverlayDisplaySync.layoutChanged(
+                        lastPillX,
+                        lastPillY,
+                        lastPillWidth,
+                        lastPillHeight,
+                        pillParams.x,
+                        pillParams.y,
+                        pillParams.width,
+                        pillParams.height,
+                    )
+                ) {
+                    runCatching { windowManager.updateViewLayout(pill, pillParams) }
+                    rememberLayout()
+                }
                 return true
             }
         }
@@ -301,6 +426,7 @@ class OverlayController(
 
     private fun refreshDisplay() {
         display = readDisplay(windowManager, context)
+        lastDisplayId = windowManager.defaultDisplay?.displayId ?: Display.DEFAULT_DISPLAY
     }
 
     private fun fallbackDisplay(): OverlayDisplay {
@@ -404,14 +530,19 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     private val answer = TextView(context)
     val dragHandle: LinearLayout
     var onStop: (() -> Unit)? = null
+    var onClose: (() -> Unit)? = null
     private var seenFlash = 0
     private var palette: VoxPalette = VoxPalettes.dark
     private lateinit var stopButton: TextView
+    private lateinit var closeButton: TextView
 
     init {
         orientation = VERTICAL
         background = context.getDrawable(R.drawable.bg_pill)
-        elevation = dp(8).toFloat()
+        elevation = 0f
+        outlineProvider = null
+        clipToOutline = false
+        stateListAnimator = null
         val pad = dp(12)
         setPadding(pad, pad, pad, pad)
         val row = LinearLayout(context).apply {
@@ -444,14 +575,41 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
             textSize = 13f
             gravity = Gravity.CENTER
             minWidth = dp(64)
-            minHeight = dp(40)
+            minHeight = dp(48)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             contentDescription = "Stop VoxAI"
+            isClickable = true
+            isFocusable = false
+            isFocusableInTouchMode = false
             setOnClickListener { onStop?.invoke() }
+            setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                true
+            }
+        }
+        closeButton = TextView(context).apply {
+            text = "✕"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            contentDescription = "Close VoxAI overlay"
+            isClickable = true
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setOnClickListener { onClose?.invoke() }
+            setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                true
+            }
         }
         row.addView(waveform)
         row.addView(dragHandle)
         row.addView(stopButton)
+        row.addView(closeButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(6)
+        })
         addView(row)
         answer.setTextColor(context.getColor(R.color.pill_text))
         answer.textSize = 14f
@@ -477,7 +635,9 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         answer.setTextColor(next.onAnswer)
         answer.background = rounded(next.answer, 18)
         stopButton.setTextColor(next.onStop)
-        stopButton.background = rounded(next.stop, 20)
+        stopButton.background = ripple(next.stop, next.onStop, 20)
+        closeButton.setTextColor(next.onPill)
+        closeButton.background = ripple(next.answer, next.onPill, 20)
         progress.progressTintList = ColorStateList.valueOf(next.warning)
         progress.progressBackgroundTintList = ColorStateList.valueOf(next.answer)
         waveform.idleColor = next.waveIdle
@@ -494,6 +654,11 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     private fun rounded(color: Int, radiusDp: Int): GradientDrawable = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    private fun ripple(fill: Int, rippleColor: Int, radiusDp: Int): RippleDrawable {
+        val mask = rounded(0xFFFFFFFF.toInt(), radiusDp)
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), rounded(fill, radiusDp), mask)
     }
 
     fun render(state: VoxUiState) {

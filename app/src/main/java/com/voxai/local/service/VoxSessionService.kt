@@ -44,6 +44,8 @@ class VoxSessionService : Service(), SessionHost {
                 SafeLog.code("fgs.stop")
             }
             runtime.stopListening()
+            speech?.release()
+            speech = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -67,6 +69,8 @@ class VoxSessionService : Service(), SessionHost {
 
     /** Leave the foreground and stop. Called by the runtime on user stop. */
     override fun shutdown() {
+        speech?.release()
+        speech = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

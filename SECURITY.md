@@ -23,7 +23,7 @@ Speech, screenshots, and commands do not use the network. A download runs only a
 
 `INTERNET` and `ACCESS_NETWORK_STATE` are the only network permissions on the allowlist. Wi-Fi control permissions are still removed with `tools:node="remove"`. `ManifestSecurity.allowedPermissions` and `verifyNoForbiddenPermissions` reject every other `uses-permission`. The same task requires `allowBackup="false"`, `usesCleartextTraffic="false"`, a non-debuggable release manifest, and `networkSecurityConfig`. `verifyNetworkBoundary` rejects `java.net`, `HttpURLConnection`, `okhttp`, `WebView`, and `ConnectivityManager` outside `app/src/main/java/com/voxai/local/net`. Native sources still cannot mention `libssl`, `libcrypto`, `libcurl`, or socket APIs.
 
-The client is `HttpURLConnection`. It does not follow redirects itself. Each hop must stay on `huggingface.co`, `hf.co`, or a real subdomain, on HTTPS port 443, with no userinfo and no IP literal, and at most five hops. The user agent is the static string `VoxAI/1.2.0`.
+The client is `HttpURLConnection`. It does not follow redirects itself. Each hop must stay on `huggingface.co`, `hf.co`, or a real subdomain, on HTTPS port 443, with no userinfo and no IP literal, and at most five hops. The user agent is the static string `VoxAI/1.2.1`. Text bodies are read with a character cap so an oversized response is not fully buffered before truncation.
 
 Cleartext stays off in `app/src/main/res/xml/network_security_config.xml` (`cleartextTrafficPermitted="false"`, system trust anchors only). Downloads are checked against a pinned SHA-256 or the linked etag, then renamed into `filesDir/models`. Paths that escape that directory are rejected.
 
