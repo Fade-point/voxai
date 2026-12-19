@@ -10,6 +10,20 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-19
+
+Refreshed first-run setup and basic tutorial, a re-openable tutorial, and a clean top app bar. `versionCode=9`.
+
+### Added
+
+- First-run Setup & Tutorial is four concise pages: 100% local privacy, Microphone + Accessibility + Overlay (with the pre-Accessibility privacy notice and the Allow restricted settings hint), one-tap Sico-GUI-4B + Fluid Speech Pro, and a basic how-to for Start / Stop, the compact waveform, expand/collapse, the hamburger menu, and built-in safety.
+- **View tutorial** is in the top-right hamburger menu and in Settings & Appearance, so the tutorial can be opened anytime without resetting onboarding.
+
+### Changed
+
+- The top app bar shows the section title only. Cover, unfolded, book, and tabletop posture lines are no longer printed in the bar. Fold layout is unchanged.
+- `versionName` 1.3.1, `versionCode` 9. The download user agent is `VoxAI/1.3.1`.
+
 ## [1.3.0] - 2026-12-19
 
 Reliability and action-safety pass. `versionCode=8`.
@@ -172,7 +186,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/Fade-point/voxai/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Fade-point/voxai/compare/v1.2.3...v1.3.0
 [1.2.3]: https://github.com/Fade-point/voxai/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/Fade-point/voxai/compare/v1.2.1...v1.2.2

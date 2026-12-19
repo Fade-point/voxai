@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private val themeStore by lazy { ThemeStore(this) }
     private val configTick = mutableIntStateOf(0)
     private var guideDone by mutableStateOf(false)
+    private var tutorialReplay by mutableStateOf(false)
     private var step by mutableIntStateOf(0)
     private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
@@ -124,12 +125,17 @@ class MainActivity : ComponentActivity() {
                 onResetGuide = {
                     store.setDone(false)
                     step = 0
+                    tutorialReplay = false
                     guideDone = false
                 },
                 onHideOverlay = { runtime.hideOverlay() },
                 onInstallFluid = {
                     tabName = VoxTab.MODELS.name
                     runtime.installRecommended()
+                },
+                onViewTutorial = {
+                    step = 0
+                    tutorialReplay = true
                 },
             )
             VoxTheme(mode = themeMode, systemDark = systemDark) {
@@ -154,15 +160,25 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    if (!guideDone) {
+                    if (!guideDone || tutorialReplay) {
                         VoxOnboarding(
                             step = step,
                             state = state,
                             setup = setup,
+                            posture = posture,
+                            replay = tutorialReplay && guideDone,
                             onStep = { step = it },
                             onFinish = {
-                                store.setDone(true)
-                                guideDone = true
+                                if (!guideDone) {
+                                    store.setDone(true)
+                                    guideDone = true
+                                }
+                                tutorialReplay = false
+                                step = 0
+                            },
+                            onClose = {
+                                tutorialReplay = false
+                                step = 0
                             },
                             onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
                             onAccessibility = requestAccessibility,
@@ -177,7 +193,10 @@ class MainActivity : ComponentActivity() {
                         VoxShell(
                             tab = tab,
                             onTab = { tabName = it.name },
-                            posture = posture,
+                            onViewTutorial = {
+                                step = 0
+                                tutorialReplay = true
+                            },
                         ) {
                             when (tab) {
                                 VoxTab.HOME -> VoxHome(
@@ -205,6 +224,10 @@ class MainActivity : ComponentActivity() {
                                 VoxTab.SETTINGS -> VoxSettings(
                                     themeMode = themeMode,
                                     onTheme = onTheme,
+                                    onViewTutorial = {
+                                        step = 0
+                                        tutorialReplay = true
+                                    },
                                 )
                                 VoxTab.DIAGNOSTICS -> VoxDiagnostics(
                                     state = state,

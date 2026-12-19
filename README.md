@@ -2,9 +2,9 @@
 
 VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. Model files download only when you tap install, and only from Hugging Face.
 
-Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.3.0 · `versionCode` 8
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.3.1 · `versionCode` 9
 
-The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.3.0` (`versionCode` 8). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.3.1` (`versionCode` 9). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## What it does
 
@@ -29,7 +29,7 @@ Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smalle
 
 `FoldLayout` in `core/` is the pure decision. `rememberFoldDecision` in `VoxScreens.kt` feeds it the live `WindowInfoTracker` hinge and the current width and height in dp.
 
-The main surface uses a top app bar with a hamburger in the top-right corner. The menu opens Home / Controls, Local Models, Settings & Appearance, and Permissions / Diagnostics. The same menu is used on the 5.5" cover and the 7.6" inner screen, and the selected section survives a fold. Settings holds the Bright / Dark / System control. System follows the phone. The choice is stored in `voxai_prefs` on the device. Listening stays quiet: no start or stop chime, and unmatched speech is not spoken back.
+The main surface uses a top app bar with a hamburger in the top-right corner. The bar shows the section title only. The menu opens Home / Controls, Local Models, Settings & Appearance, Permissions / Diagnostics, and View tutorial. The same menu is used on the 5.5" cover and the 7.6" inner screen, and the selected section survives a fold. Settings holds the Bright / Dark / System control and a View tutorial button. System follows the phone. The choice is stored in `voxai_prefs` on the device. Listening stays quiet: no start or stop chime, and unmatched speech is not spoken back.
 
 The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, Start or Stop, and Close. The pill button reads Start while idle and Stop while listening. Drag the text area to move the pill. Stop, a spoken "stop", the notification action, the Quick Settings tile, and the in-app Stop button all end the session, release the microphone, and leave the pill idle with Start. Close does the same and removes the pill until Show overlay, Start Listening, or the Quick Settings tile brings it back. They do not flash the screen red and they do not start listening again. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
 
@@ -91,7 +91,7 @@ Release signing reads four environment variables. When any of them is unset, the
 ## Sideload and restricted settings
 
 1. Copy the release APK to the phone and open it. Allow install from that source if Android asks.
-2. Open VoxAI. The first screen is the setup guide (`VoxOnboarding`).
+2. Open VoxAI. The first screen is the four-step setup and tutorial (`VoxOnboarding`). After setup, open **View tutorial** from the hamburger menu or Settings & Appearance.
 3. Open App info, open the menu, and turn on **Allow restricted settings**. Android hides accessibility for sideloaded apps until this is on. The guide's "Open app info" button sends `Settings.ACTION_APPLICATION_DETAILS_SETTINGS`.
 4. Turn on the VoxAI accessibility service.
 5. Allow the microphone, notifications, and (optional) display over other apps.
