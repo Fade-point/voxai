@@ -83,6 +83,19 @@ class ModelDownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Android 15 dataSync quota. Stop the transfer, keep `.part` files, and
+     * leave the foreground so the user can tap install to resume.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        SafeLog.code("download.fgs.timeout")
+        runtime.pauseDownload()
+        running.set(false)
+        main.removeCallbacks(refresh)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         running.set(false)
         main.removeCallbacks(refresh)

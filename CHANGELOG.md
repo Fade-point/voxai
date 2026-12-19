@@ -20,6 +20,7 @@ Overlay Start/Stop, quieter Android speech, and resumable background model downl
 - Pill Start/Stop and Close keep a Material ripple, stay tappable, and do not fire a click when the finger lifts outside the button.
 - Android `SpeechRecognizer` no longer restores earcon volumes as soon as `startListening()` returns. The dip stays until `onReadyForSpeech` plus 200 ms, with a watchdog, immediate restore on error or Stop, and a short dip around the end cue. On API 33+ the fallback path first feeds an app-owned `AudioRecord` pipe through `EXTRA_AUDIO_SOURCE`, and prefers the on-device recognizer when it is available.
 - Model downloads run in a `dataSync` foreground service, so a phone call, app switch, screen lock, or fold does not cancel the transfer. A `.part` file resumes with HTTP `Range`. Transient failures keep the partial file. Cancel and a SHA-256 mismatch delete it.
+- Rejecting `EXTRA_AUDIO_SOURCE` before ready now falls back to the `EarconGuard` path. A dataSync foreground timeout pauses the download and keeps `.part` files. Stopping the recognizer mic closes the pipe before joining the pump thread.
 
 ### Added
 

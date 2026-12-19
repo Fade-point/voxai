@@ -83,9 +83,6 @@ class HfHttpClient {
             val digest = hash(dest)
             return HfDownload(digest, dest.length(), headerDigest(connection))
         } catch (error: Exception) {
-            if (cancelled() || error.message == "cancelled") {
-                dest.delete()
-            }
             throw error
         } finally {
             connection.disconnect()
@@ -106,7 +103,6 @@ class HfHttpClient {
             copyBody(connection, dest, append = false, cancelled, onRead)
             return HfDownload(hash(dest), dest.length(), headerDigest(connection))
         } catch (error: Exception) {
-            if (cancelled() || error.message == "cancelled") dest.delete()
             throw error
         } finally {
             connection.disconnect()

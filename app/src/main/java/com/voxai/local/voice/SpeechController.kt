@@ -15,6 +15,7 @@ import android.speech.tts.UtteranceProgressListener
 import com.voxai.local.core.voice.EarconSession
 import com.voxai.local.core.voice.ListenSession
 import com.voxai.local.core.voice.QuietListen
+import com.voxai.local.core.voice.RecognizerAudioFallback
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -182,13 +183,10 @@ class SpeechController(
     override fun onError(error: Int) {
         val token = captureToken
         if (!gate.isLive(token)) return
+        val wasInjected = injectedAudio
         restoreEarconNow()
-        if (injectedAudio && !heardReady &&
-            (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO)
-        ) {
+        if (RecognizerAudioFallback.shouldFallbackToEarconGuard(wasInjected, heardReady, error)) {
             audioSourceRejected = true
-            injectedAudio = false
-            micSource.stop()
             destroyRecognizer()
             if (!speaking) startRecognizer()
             return
@@ -287,7 +285,7 @@ class SpeechController(
      * rejects that extra, [onError] retries with [EarconGuard].
      */
     private fun attachInjectedAudio(intent: Intent): Boolean {
-        if (audioSourceRejected || Build.VERSION.SDK_INT < 33) return false
+        if (!RecognizerAudioFallback.useInjectedAudio(Build.VERSION.SDK_INT >= 33, audioSourceRejected)) return false
         val readSide = micSource.start() ?: return false
         intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readSide)
         intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)

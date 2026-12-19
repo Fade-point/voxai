@@ -77,6 +77,10 @@ class RecognizerMicSource {
                 // Already stopped.
             }
         }
+        closeQuietly(writeSide)
+        closeQuietly(readSide)
+        writeSide = null
+        readSide = null
         val worker = thread
         if (worker != null && worker != Thread.currentThread()) {
             try {
@@ -92,10 +96,6 @@ class RecognizerMicSource {
             // Already released.
         }
         record = null
-        closeQuietly(writeSide)
-        closeQuietly(readSide)
-        writeSide = null
-        readSide = null
     }
 
     private fun pump(audio: AudioRecord, writer: ParcelFileDescriptor) {

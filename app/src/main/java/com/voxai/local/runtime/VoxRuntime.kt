@@ -475,6 +475,18 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         downloads.cancel()
     }
 
+    /** Stop the transfer for an FGS timeout. `.part` files stay for Range resume. */
+    fun pauseDownload() {
+        downloads.pause()
+        setup.update {
+            it.copy(
+                busy = false,
+                error = "Download paused. Tap install to resume.",
+                label = "",
+            )
+        }
+    }
+
     private fun startDownloadService(action: String, repoId: String?) {
         val intent = Intent(app, ModelDownloadService::class.java).setAction(action)
         if (!repoId.isNullOrBlank()) intent.putExtra(ModelDownloadService.EXTRA_REPO, repoId)
