@@ -25,6 +25,7 @@ import com.voxai.local.core.device.RamTier
 import com.voxai.local.core.device.ResourcePlan
 import com.voxai.local.core.device.ResourcePlanner
 import com.voxai.local.core.latency.LatencyReport
+import com.voxai.local.core.model.BundleProgress
 import com.voxai.local.core.model.ModelKind
 import com.voxai.local.core.model.Sha256
 import com.voxai.local.core.planner.CommandPlanner
@@ -397,10 +398,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         val metered = network.metered()
         setup.update { it.copy(busy = true, offline = !online, metered = metered, error = "", warning = "", label = "Checking storage…", fraction = 0f) }
         val error = downloads.installRecommended { tick ->
-            val fraction = if (tick.fileCount == 0) 0f else {
-                val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
-                ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
-            }
+            val fraction = BundleProgress.fraction(tick.bundleBytesRead, tick.bundleBytesTotal)
             val meg = megabytes(tick.bytesRead, tick.bytesTotal)
             setup.update {
                 it.copy(
@@ -456,10 +454,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         setup.update { it.copy(busy = true, error = "", warning = "", label = "Downloading…", fraction = 0f) }
         val outcome = runCatching {
             downloads.installAlternative(repoId) { tick ->
-                val fraction = if (tick.fileCount == 0) 0f else {
-                    val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
-                    ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
-                }
+                val fraction = BundleProgress.fraction(tick.bundleBytesRead, tick.bundleBytesTotal)
                 setup.update { it.copy(fraction = fraction, label = "${tick.label} · ${megabytes(tick.bytesRead, tick.bytesTotal)}") }
             }
         }

@@ -82,13 +82,17 @@ class DefaultModelCatalogTest {
         assertEquals(ModelKind.entries.filter { it != ModelKind.UNKNOWN }.toSet(), hashes.indices.map { expected[it].kind }.toSet())
         DefaultModelCatalog.artifacts.forEach { artifact ->
             assertTrue(artifact.bytes > 0L)
+            assertTrue(artifact.sha256.matches(Regex("^[0-9a-f]{64}$")))
             assertTrue(Sha256.matches(artifact.sha256, artifact.sha256))
+            assertTrue(artifact.resolveUrl.isNotBlank())
             assertEquals(artifact, DefaultModelCatalog.artifactFor(artifact.kind))
             assertEquals(artifact, DefaultModelCatalog.artifactForFileName("dir/${artifact.fileName.uppercase()}"))
             assertTrue(artifact.resolveUrl.startsWith("https://huggingface.co/"))
             assertTrue(artifact.resolveUrl.contains("/resolve/"))
             assertFalse(artifact.resolveUrl.contains(" "))
         }
+        assertEquals(9, DefaultModelCatalog.artifacts.size)
+        assertEquals(4_209_851_418L, DefaultModelCatalog.artifacts.sumOf { it.bytes })
         assertNull(DefaultModelCatalog.artifactFor(ModelKind.UNKNOWN))
         assertNull(DefaultModelCatalog.artifactForFileName("missing.bin"))
     }

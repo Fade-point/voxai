@@ -2,9 +2,9 @@
 
 VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. Model files download only when you tap install, and only from Hugging Face.
 
-Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.2.2 · `versionCode` 6
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.2.3 · `versionCode` 7
 
-The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.2.2` (`versionCode` 6). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.2.3` (`versionCode` 7). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## What it does
 

@@ -113,6 +113,31 @@ fun VoxPrimaryButton(
 }
 
 @Composable
+fun VoxStopButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(20.dp),
+) {
+    val scheme = MaterialTheme.colorScheme
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = shape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = scheme.error,
+            contentColor = scheme.onError,
+            disabledContainerColor = scheme.surfaceVariant,
+            disabledContentColor = scheme.onSurfaceVariant,
+        ),
+    ) {
+        Text(text, color = if (enabled) scheme.onError else scheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 fun VoxOutlinedButton(
     text: String,
     onClick: () -> Unit,

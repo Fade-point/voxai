@@ -10,6 +10,26 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-19
+
+Recommended-model checksum fix, byte-weighted download progress, a single Home Start / Stop control, and a warmer Material 3 palette. `versionCode=7`.
+
+### Fixed
+
+- Recommended and searched Hugging Face downloads no longer fail with "The download checksum did not match." after the CDN hop. The eight LFS files redirect to `us.aws.cdn.hf.co`, whose `ETag` is a 64-hex Xet object hash, not the file SHA-256. Integrity now uses the downloaded bytes against the pinned SHA-256. Catalog pins are unchanged.
+- A `200` reply after `Range` was sent truncates the `.part` file and writes from byte 0. A checksum or size mismatch deletes `.part` and retries that file once from byte 0. A second failure names the file.
+- Bundle progress is weighted by bytes, so the 2.74 GB Sico GGUF is about 65% of the 4.21 GB install instead of one of nine equal steps.
+
+### Changed
+
+- Home uses one Start / Stop button. Start shows the overlay and begins listening. Stop ends listening. The overlay Close button still stops listening and dismisses the pill.
+- Local models no longer repeats the Theme picker. Theme stays on Settings & Appearance.
+- Bright, Dark, and System use a static indigo, teal, and amber palette with tinted surfaces. Overlay waveform colors follow that palette and keep elevation off.
+
+### Security
+
+- Blob GETs send `Accept-Encoding: identity`. `X-Linked-Etag` is kept across redirects. A CDN `ETag` is never treated as SHA-256. The user agent is `VoxAI/1.2.3`.
+
 ## [1.2.2] - 2026-12-19
 
 Overlay Start/Stop, quieter Android speech, and resumable background model downloads. `versionCode=6`.
@@ -127,7 +147,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/Fade-point/voxai/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/Fade-point/voxai/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Fade-point/voxai/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Fade-point/voxai/compare/v1.1.1...v1.2.0
