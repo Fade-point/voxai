@@ -5,7 +5,12 @@ import com.voxai.local.core.overlay.OverlayPlacement
 import com.voxai.local.core.voice.ActiveSttEngine
 import com.voxai.local.core.voice.EngineDiagnostics
 import com.voxai.local.core.voice.EngineSelfTest
+import com.voxai.local.core.voice.FluidAsrConfig
+import com.voxai.local.core.voice.FluidFailureStage
+import com.voxai.local.core.voice.FluidListenPhase
+import com.voxai.local.core.voice.FluidPumpCleanup
 import com.voxai.local.core.voice.SelfTestCheck
+import com.voxai.local.core.voice.SessionListenStart
 import com.voxai.local.core.voice.SttFallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,5 +141,57 @@ class EngineDiagnosticsTest {
             assertTrue(OverlayPlacement.fullyVisible(display, clamped))
             assertTrue(clamped.x + clamped.widthPx <= frameRight)
         }
+    }
+
+    @Test
+    fun listeningStatusIsSetBeforeStartSoEngineNoticeIsPreserved() {
+        val started = SessionListenStart.listeningSnapshot()
+        assertTrue(started.listening)
+        assertEquals("Listening", started.status)
+        assertEquals("", started.partial)
+
+        val notice = SttFallback.notice("fluid.load · IllegalArgumentException: failed to create native OfflineRecognizer")
+        val preserved = SessionListenStart.afterNotice(started, notice)
+        assertEquals(notice, preserved.status)
+        assertTrue(preserved.listening)
+
+        val overwritten = started.copy(status = SessionListenStart.LISTENING_STATUS)
+        assertEquals("Listening", overwritten.status)
+        assertTrue(preserved.status != overwritten.status)
+    }
+
+    @Test
+    fun fluidUses128FeatureDimAndFourThreadsWithLivePhases() {
+        assertEquals(128, FluidAsrConfig.FEATURE_DIM)
+        assertEquals(4, FluidAsrConfig.NUM_THREADS)
+        assertEquals(16_000, FluidAsrConfig.SAMPLE_RATE)
+        assertEquals(
+            listOf(
+                "Loading Fluid Speech Pro…",
+                "Listening",
+                "Hearing speech…",
+                "Transcribing…",
+            ),
+            listOf(
+                FluidListenPhase.LOADING.label,
+                FluidListenPhase.LISTENING.label,
+                FluidListenPhase.HEARING.label,
+                FluidListenPhase.TRANSCRIBING.label,
+            ),
+        )
+    }
+
+    @Test
+    fun pumpFailureAlwaysCleansAudioAndFallsBackWithStageNotice() {
+        assertTrue(FluidPumpCleanup.shouldReleaseAudioRecord())
+        assertEquals(ActiveSttEngine.ANDROID, FluidPumpCleanup.fallbackAfterPumpFailure(androidAvailable = true))
+        val load = FluidFailureStage.notice(FluidFailureStage.LOAD, "UnsatisfiedLinkError", "sherpa-onnx-jni")
+        val vad = FluidFailureStage.notice(FluidFailureStage.VAD, "RuntimeException", "acceptWaveform failed")
+        val decode = FluidFailureStage.notice(FluidFailureStage.DECODE, "IllegalStateException", "decode failed")
+        assertTrue(load.startsWith("fluid.load"))
+        assertTrue(vad.startsWith("fluid.vad"))
+        assertTrue(decode.startsWith("fluid.decode"))
+        assertTrue(SttFallback.notice(load).contains("Android speech recognition"))
+        assertEquals("fluid.decode · decode returned empty text", FluidFailureStage.emptyDecodeNotice())
     }
 }

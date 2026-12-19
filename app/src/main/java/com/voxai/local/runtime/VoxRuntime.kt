@@ -323,11 +323,12 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         nativeRuntime.clearStop()
         session = host
         speech = controller
+        val started = com.voxai.local.core.voice.SessionListenStart.listeningSnapshot()
+        state.update { it.copy(listening = started.listening, status = started.status, partial = started.partial) }
         controller.start()
         sessionStartedAt = SystemClock.elapsedRealtime()
         interrupt.clearPause()
         armSessionCap()
-        state.update { it.copy(listening = true, status = "Listening", partial = "") }
         SafeLog.code("session.listen")
     }
 
@@ -700,19 +701,40 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Surface a Fluid startup failure on the status line. */
     override fun onEngineNotice(text: String) {
+        val fallback = text.contains("Using Android")
         val reason = text.substringBefore(". Using Android").ifBlank { text }
         state.update {
             it.copy(
                 status = text,
-                sttError = reason,
+                sttError = if (fallback || text.startsWith("fluid.")) reason else it.sttError,
                 engineCue = text,
-                sttEngine = "Android fallback",
+                sttEngine = if (fallback) "Android fallback" else it.sttEngine,
+            )
+        }
+    }
+
+    override fun onSttPhase(phase: String) {
+        state.update {
+            it.copy(
+                status = phase,
+                vadLine = phase,
+                engineCue = phase,
+                sttEngine = if (phase.startsWith("Loading") || it.sttEngine.isBlank()) {
+                    "Fluid Speech Pro"
+                } else {
+                    it.sttEngine.ifBlank { "Fluid Speech Pro" }
+                },
             )
         }
     }
 
     override fun onVadSpeech(speaking: Boolean) {
-        state.update { it.copy(vadSpeech = speaking, vadLine = if (speaking) "Speech" else "Idle") }
+        state.update {
+            it.copy(
+                vadSpeech = speaking,
+                vadLine = if (speaking) "Hearing speech…" else it.vadLine,
+            )
+        }
     }
 
     override fun onFluidFailed(reason: String) {
@@ -1422,7 +1444,14 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         if (!output.startsWith("vox-error:")) return null
         return when {
             output.contains("no-model") -> "The visual model isn't installed. Commands and labeled buttons still work."
-            output.contains("load") -> "The visual model is stored, but it could not be loaded on this phone."
+            output.contains("load") -> {
+                val native = output.substringAfter(" | ", missingDelimiterValue = "").trim()
+                if (native.isBlank()) {
+                    "The visual model is stored, but it could not be loaded on this phone. ($output)"
+                } else {
+                    "The visual model is stored, but it could not be loaded on this phone. $native"
+                }
+            }
             output.contains("context") -> "That screenshot did not fit in the on-device context."
             output.contains("image") -> "I couldn't read that screenshot."
             output.contains("stopped") -> null

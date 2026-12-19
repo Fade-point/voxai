@@ -1397,6 +1397,7 @@ fun VoxDiagnostics(
                 },
             )
             StatusLine("STT Engine", state.sttEngine.ifBlank { state.sttLine })
+            StatusLine("STT phase", state.vadLine.ifBlank { state.status })
             if (state.sttError.isNotBlank()) StatusLine("STT last error", state.sttError)
             StatusLine("Vision Engine", "${state.modelLine} · ${state.inferenceLine}")
             if (state.visionError.isNotBlank()) StatusLine("Vision last error", state.visionError)

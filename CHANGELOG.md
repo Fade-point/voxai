@@ -25,6 +25,9 @@ Refreshed first-run setup and basic tutorial, a re-openable tutorial, a clean to
 - After Fluid Speech Pro files are installed, a Fluid load or capture failure no longer leaves listening silent. The exact error is shown in Diagnostics and on the expanded overlay, and VoxAI falls back to Android speech recognition.
 - Fluid capture now reports AudioRecord, VAD, and sherpa-onnx failures instead of swallowing them. Model install reloads capture so a live session switches engines cleanly.
 - Expanding the compact waveform, including the five-second confirmation auto-expand, centers the full overlay horizontally and restores the compact position on collapse.
+- Fluid Speech Pro now loads with feature dim 128 and 4 threads, off the main thread. Capture failures always release `AudioRecord`, report `fluid.load` / `fluid.vad` / `fluid.decode`, and fall back to Android speech. Decode runs on a dedicated worker so the mic pump does not stall.
+- Session start publishes **Listening** before capture starts, so a Fluid load or fallback notice is not overwritten.
+- Vision GPU context or mmproj failure reloads on CPU. Diagnostics shows the granular `vox-error:load:*` code and the last native error line.
 
 ### Changed
 

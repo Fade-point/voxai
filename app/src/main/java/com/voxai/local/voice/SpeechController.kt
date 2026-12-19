@@ -50,6 +50,8 @@ class SpeechController(
         fun onVadSpeech(speaking: Boolean) = Unit
         /** Fluid started, then failed. Controller falls back to Android speech. */
         fun onFluidFailed(reason: String) = Unit
+        /** Live Fluid phase: loading, listening, hearing, or transcribing. */
+        fun onSttPhase(phase: String) = Unit
     }
 
     private val appContext = context.applicationContext

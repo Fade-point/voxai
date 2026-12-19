@@ -14,15 +14,23 @@ import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import com.voxai.local.core.voice.FluidAsrConfig
+import com.voxai.local.core.voice.FluidFailureStage
+import com.voxai.local.core.voice.FluidListenPhase
 import com.voxai.local.util.SafeLog
 import java.io.File
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Offline Fluid Speech Pro capture.
  *
- * Silero VAD (`silero_vad.onnx` in assets) segments 16 kHz mono PCM.
- * A NeMo transducer (`nemo_transducer`, greedy, CPU, two threads) transcribes
- * each segment. Callbacks are posted to the main looper. The pump thread is `vox-fluid`.
+ * Models load off the main thread. Silero VAD segments 16 kHz mono PCM on the
+ * capture thread. Decode runs on a dedicated single-thread worker so
+ * `AudioRecord.read` never stalls during the 0.63B transducer.
  */
 class FluidAsr(context: Context) {
     private val appContext = context.applicationContext
@@ -31,10 +39,17 @@ class FluidAsr(context: Context) {
     private var vad: Vad? = null
     private var record: AudioRecord? = null
     private var thread: Thread? = null
+    private var loader: Thread? = null
+    private var decodeExec: ExecutorService? = null
+    private val decodeQueue = ArrayBlockingQueue<FloatArray>(FluidAsrConfig.DECODE_QUEUE_LIMIT)
     private var loadedKey = ""
+    private val loadGeneration = AtomicInteger(0)
 
     @Volatile
     private var running = false
+
+    @Volatile
+    private var loading = false
 
     @Volatile
     var lastError: String = ""
@@ -44,54 +59,44 @@ class FluidAsr(context: Context) {
     var vadSpeech: Boolean = false
         private set
 
+    @Volatile
+    var phase: FluidListenPhase = FluidListenPhase.IDLE
+        private set
+
     val modelsReady: Boolean get() = recognizer != null && vad != null
 
-    /** Open the microphone and load [files] if the path set changed. False when audio or the models fail. */
+    /**
+     * Start Fluid capture. Model load runs off the main thread.
+     * Returns false only when files are missing before load starts.
+     */
     fun start(files: FluidFiles, listener: SpeechController.Listener): Boolean {
-        if (!ensure(files)) return false
-        if (running) return true
-        val min = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (min <= 0) {
-            lastError = "AudioRecord buffer size is invalid ($min)."
+        val missing = missingFile(files)
+        if (missing != null) {
+            lastError = FluidFailureStage.notice(FluidFailureStage.LOAD, "MissingFile", missing)
             return false
         }
-        val audio = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                min * 2,
-            )
-        } catch (error: SecurityException) {
-            lastError = "Microphone permission was denied for Fluid capture."
-            return false
-        } catch (error: RuntimeException) {
-            lastError = "AudioRecord could not open: ${safeReason(error)}"
-            return false
-        }
-        if (audio.state != AudioRecord.STATE_INITIALIZED) {
-            audio.release()
-            lastError = "AudioRecord did not initialize. The microphone may already be held."
-            return false
-        }
-        record = audio
-        running = true
-        try {
-            audio.startRecording()
-        } catch (error: IllegalStateException) {
-            running = false
-            audio.release()
-            record = null
-            lastError = "AudioRecord start failed: ${safeReason(error)}"
-            return false
-        }
-        lastError = ""
-        thread = Thread({ pump(audio, listener) }, "vox-fluid").also { it.start() }
+        if (running || loading) return true
+        val generation = loadGeneration.incrementAndGet()
+        loading = true
+        setPhase(listener, FluidListenPhase.LOADING)
+        loader = Thread({
+            val loaded = ensure(files)
+            if (generation != loadGeneration.get()) {
+                loading = false
+                return@Thread
+            }
+            loading = false
+            if (!loaded) {
+                main.post { listener.onFluidFailed(lastError) }
+                return@Thread
+            }
+            main.post {
+                if (generation != loadGeneration.get()) return@post
+                if (!openMic(listener)) {
+                    listener.onFluidFailed(lastError)
+                }
+            }
+        }, "vox-fluid-load").also { it.start() }
         return true
     }
 
@@ -100,11 +105,11 @@ class FluidAsr(context: Context) {
 
     /**
      * Stop the pump and release `AudioRecord`. Models stay loaded.
-     *
-     * [AudioRecord.stop] runs before the join so a blocking `read` returns
-     * and the OS can drop the microphone indicator.
+     * An in-flight load is cancelled so pause/stop cannot start the mic later.
      */
     fun pause() {
+        loadGeneration.incrementAndGet()
+        loading = false
         running = false
         val audio = record
         if (audio != null) {
@@ -119,13 +124,12 @@ class FluidAsr(context: Context) {
         thread = null
         record = null
         vadSpeech = false
-        if (audio != null) {
-            try {
-                audio.release()
-            } catch (_: RuntimeException) {
-                // Already released.
-            }
-        }
+        phase = FluidListenPhase.IDLE
+        stopDecodeWorker()
+        releaseAudio(audio)
+        val loadThread = loader
+        if (loadThread != null && Thread.currentThread() !== loadThread) loadThread.join(200)
+        loader = null
     }
 
     /** [pause] plus release of the recognizer and VAD. */
@@ -134,63 +138,188 @@ class FluidAsr(context: Context) {
         releaseModels()
     }
 
+    private fun openMic(listener: SpeechController.Listener): Boolean {
+        if (running) return true
+        val min = AudioRecord.getMinBufferSize(
+            FluidAsrConfig.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (min <= 0) {
+            lastError = FluidFailureStage.notice(FluidFailureStage.AUDIO, "IllegalState", "buffer size $min")
+            return false
+        }
+        val audio = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                FluidAsrConfig.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                min * 2,
+            )
+        } catch (error: SecurityException) {
+            lastError = FluidFailureStage.notice(FluidFailureStage.AUDIO, error.javaClass.simpleName, error.message.orEmpty())
+            return false
+        } catch (error: RuntimeException) {
+            lastError = FluidFailureStage.notice(FluidFailureStage.AUDIO, error.javaClass.simpleName, error.message.orEmpty())
+            return false
+        }
+        if (audio.state != AudioRecord.STATE_INITIALIZED) {
+            audio.release()
+            lastError = FluidFailureStage.notice(
+                FluidFailureStage.AUDIO,
+                "IllegalState",
+                "AudioRecord did not initialize. The microphone may already be held.",
+            )
+            return false
+        }
+        record = audio
+        running = true
+        try {
+            audio.startRecording()
+        } catch (error: IllegalStateException) {
+            running = false
+            releaseAudio(audio)
+            record = null
+            lastError = FluidFailureStage.notice(FluidFailureStage.AUDIO, error.javaClass.simpleName, error.message.orEmpty())
+            return false
+        }
+        lastError = ""
+        startDecodeWorker(listener)
+        setPhase(listener, FluidListenPhase.LISTENING)
+        thread = Thread({ pump(audio, listener) }, "vox-fluid").also { it.start() }
+        return true
+    }
+
     private fun pump(audio: AudioRecord, listener: SpeechController.Listener) {
         val shorts = ShortArray(1600)
         val localVad = vad
-        val localRecognizer = recognizer
-        if (localVad == null || localRecognizer == null) {
-            failRuntime(listener, "Fluid models were not loaded when capture started.")
+        if (localVad == null || recognizer == null) {
+            failRuntime(listener, FluidFailureStage.LOAD, "IllegalState", "Fluid models were not loaded when capture started.")
+            releaseAudio(audio)
             return
         }
-        while (running) {
-            val count = audio.read(shorts, 0, shorts.size)
-            if (count <= 0) continue
-            val frame = if (count == shorts.size) shorts else shorts.copyOf(count)
-            val level = com.voxai.local.core.overlay.MicLevel.fromRms(
-                com.voxai.local.core.voice.EnergyVad.rms(frame),
-            )
-            main.post { listener.onMicLevel(level) }
-            try {
-                var offset = 0
-                while (offset < count) {
-                    val take = minOf(VAD_WINDOW, count - offset)
-                    val samples = FloatArray(take) { index -> shorts[offset + index] / 32768f }
-                    localVad.acceptWaveform(samples)
-                    offset += take
-                }
-                val speaking = localVad.isSpeechDetected()
-                if (speaking != vadSpeech) {
-                    vadSpeech = speaking
-                    main.post { listener.onVadSpeech(speaking) }
-                }
-                drain(localVad, localRecognizer, listener)
-            } catch (error: Throwable) {
-                failRuntime(listener, "Fluid capture failed: ${safeReason(error)}")
-                return
-            }
-        }
         try {
-            localVad.flush()
-            drain(localVad, localRecognizer, listener)
+            while (running) {
+                val count = audio.read(shorts, 0, shorts.size)
+                if (count <= 0) continue
+                val frame = if (count == shorts.size) shorts else shorts.copyOf(count)
+                val level = com.voxai.local.core.overlay.MicLevel.fromRms(
+                    com.voxai.local.core.voice.EnergyVad.rms(frame),
+                )
+                main.post { listener.onMicLevel(level) }
+                try {
+                    var offset = 0
+                    while (offset < count) {
+                        val take = minOf(FluidAsrConfig.VAD_WINDOW, count - offset)
+                        val samples = FloatArray(take) { index -> shorts[offset + index] / 32768f }
+                        localVad.acceptWaveform(samples)
+                        offset += take
+                    }
+                    val speaking = localVad.isSpeechDetected()
+                    if (speaking != vadSpeech) {
+                        vadSpeech = speaking
+                        main.post { listener.onVadSpeech(speaking) }
+                        if (speaking) setPhase(listener, FluidListenPhase.HEARING)
+                    }
+                    enqueueSegments(localVad, listener)
+                } catch (error: Throwable) {
+                    failRuntime(listener, FluidFailureStage.VAD, error.javaClass.simpleName, error.message.orEmpty())
+                    return
+                }
+            }
+            try {
+                localVad.flush()
+                enqueueSegments(localVad, listener)
+            } catch (error: Throwable) {
+                SafeLog.code("fluid.flush")
+                lastError = FluidFailureStage.notice(FluidFailureStage.VAD, error.javaClass.simpleName, error.message.orEmpty())
+            }
         } catch (error: Throwable) {
-            SafeLog.code("fluid.flush")
-            lastError = "Fluid flush failed: ${safeReason(error)}"
+            failRuntime(listener, FluidFailureStage.AUDIO, error.javaClass.simpleName, error.message.orEmpty())
+        } finally {
+            running = false
+            try {
+                audio.stop()
+            } catch (_: Throwable) {
+                // Already stopped.
+            }
+            releaseAudio(audio)
+            if (record === audio) record = null
         }
     }
 
-    private fun failRuntime(listener: SpeechController.Listener, reason: String) {
-        lastError = reason
-        running = false
-        SafeLog.code("fluid.audio")
-        main.post { listener.onFluidFailed(reason) }
-    }
-
-    private fun drain(vad: Vad, recognizer: OfflineRecognizer, listener: SpeechController.Listener) {
+    private fun enqueueSegments(vad: Vad, listener: SpeechController.Listener) {
         while (!vad.empty()) {
             val segment = vad.front()
             vad.pop()
-            val text = transcribe(recognizer, segment.samples)
-            if (text.isNotEmpty()) main.post { listener.onFinal(text) }
+            if (segment.samples.size < 160) continue
+            val copy = segment.samples.copyOf()
+            if (!decodeQueue.offer(copy)) {
+                decodeQueue.poll()
+                decodeQueue.offer(copy)
+            }
+            setPhase(listener, FluidListenPhase.TRANSCRIBING)
+        }
+    }
+
+    private fun startDecodeWorker(listener: SpeechController.Listener) {
+        stopDecodeWorker()
+        decodeQueue.clear()
+        decodeExec = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "vox-fluid-decode")
+        }.also { exec ->
+            exec.execute {
+                while (running || decodeQueue.isNotEmpty()) {
+                    val samples = try {
+                        decodeQueue.poll(50, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } ?: continue
+                    val localRecognizer = recognizer ?: break
+                    try {
+                        val text = transcribe(localRecognizer, samples)
+                        if (text.isEmpty()) {
+                            val notice = FluidFailureStage.emptyDecodeNotice()
+                            lastError = notice
+                            main.post { listener.onEngineNotice(notice) }
+                        } else {
+                            main.post { listener.onFinal(text) }
+                        }
+                        if (running && !vadSpeech) setPhase(listener, FluidListenPhase.LISTENING)
+                    } catch (error: Throwable) {
+                        failRuntime(listener, FluidFailureStage.DECODE, error.javaClass.simpleName, error.message.orEmpty())
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopDecodeWorker() {
+        val exec = decodeExec ?: return
+        decodeExec = null
+        exec.shutdownNow()
+        try {
+            exec.awaitTermination(800, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        decodeQueue.clear()
+    }
+
+    private fun failRuntime(
+        listener: SpeechController.Listener,
+        stage: String,
+        type: String,
+        message: String,
+    ) {
+        lastError = FluidFailureStage.notice(stage, type, message)
+        running = false
+        SafeLog.code(stage)
+        main.post {
+            listener.onEngineNotice(lastError)
+            listener.onFluidFailed(lastError)
         }
     }
 
@@ -198,7 +327,7 @@ class FluidAsr(context: Context) {
         if (samples.size < 160) return ""
         val stream = recognizer.createStream()
         return try {
-            stream.acceptWaveform(samples, SAMPLE_RATE)
+            stream.acceptWaveform(samples, FluidAsrConfig.SAMPLE_RATE)
             recognizer.decode(stream)
             recognizer.getResult(stream).text.trim()
         } finally {
@@ -209,7 +338,7 @@ class FluidAsr(context: Context) {
     private fun ensure(files: FluidFiles): Boolean {
         val missing = missingFile(files)
         if (missing != null) {
-            lastError = missing
+            lastError = FluidFailureStage.notice(FluidFailureStage.LOAD, "MissingFile", missing)
             return false
         }
         val key = listOf(files.encoder, files.decoder, files.joiner, files.tokens).joinToString("|")
@@ -219,7 +348,10 @@ class FluidAsr(context: Context) {
             recognizer = OfflineRecognizer(
                 assetManager = null,
                 config = OfflineRecognizerConfig(
-                    featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+                    featConfig = FeatureConfig(
+                        sampleRate = FluidAsrConfig.SAMPLE_RATE,
+                        featureDim = FluidAsrConfig.FEATURE_DIM,
+                    ),
                     modelConfig = OfflineModelConfig(
                         transducer = OfflineTransducerModelConfig(
                             encoder = files.encoder,
@@ -227,7 +359,7 @@ class FluidAsr(context: Context) {
                             joiner = files.joiner,
                         ),
                         tokens = files.tokens,
-                        numThreads = 2,
+                        numThreads = FluidAsrConfig.NUM_THREADS,
                         debug = false,
                         provider = "cpu",
                         modelType = "nemo_transducer",
@@ -243,10 +375,10 @@ class FluidAsr(context: Context) {
                         threshold = 0.5f,
                         minSilenceDuration = 0.5f,
                         minSpeechDuration = 0.2f,
-                        windowSize = VAD_WINDOW,
+                        windowSize = FluidAsrConfig.VAD_WINDOW,
                         maxSpeechDuration = 8f,
                     ),
-                    sampleRate = SAMPLE_RATE,
+                    sampleRate = FluidAsrConfig.SAMPLE_RATE,
                     numThreads = 1,
                     provider = "cpu",
                     debug = false,
@@ -256,8 +388,8 @@ class FluidAsr(context: Context) {
             lastError = ""
             true
         } catch (error: Throwable) {
-            lastError = "Fluid Speech Pro failed to load: ${safeReason(error)}"
-            SafeLog.code("fluid.load")
+            lastError = FluidFailureStage.notice(FluidFailureStage.LOAD, error.javaClass.simpleName, error.message.orEmpty())
+            SafeLog.code(FluidFailureStage.LOAD)
             releaseModels()
             false
         }
@@ -295,14 +427,17 @@ class FluidAsr(context: Context) {
         loadedKey = ""
     }
 
-    private fun safeReason(error: Throwable): String {
-        val type = error.javaClass.simpleName.ifBlank { "Error" }
-        val message = error.message?.replace('\n', ' ')?.take(160).orEmpty()
-        return if (message.isBlank()) type else "$type: $message"
+    private fun releaseAudio(audio: AudioRecord?) {
+        if (audio == null) return
+        try {
+            audio.release()
+        } catch (_: Throwable) {
+            // Already released.
+        }
     }
 
-    companion object {
-        private const val SAMPLE_RATE = 16000
-        private const val VAD_WINDOW = 512
+    private fun setPhase(listener: SpeechController.Listener, next: FluidListenPhase) {
+        phase = next
+        main.post { listener.onSttPhase(next.label) }
     }
 }
