@@ -126,7 +126,7 @@ Latency shown in the pill is `LatencyReport.label()`: `Intent: <route> ms, UI: <
 
 ## Accessibility UI tree
 
-`VoxAccessibilityService.tree()` walks `rootInActiveWindow` into `UiNode` values. The walk stops at depth 30 or 400 nodes (`MAX_NODES`). Password nodes are copied with empty text and content description, and `password` is set so later checks still refuse them.
+`VoxAccessibilityService.tree()` walks interactive windows topmost-first into `UiNode` values. Opaque covering bounds skip nodes hidden behind a dialog, the keyboard, or the shade. The walk stops at depth 24 or 400 nodes, drops cycles, and omits nodes smaller than 5 px, invisible, or off-screen. Password and API 34+ accessibility-data-sensitive nodes are copied with empty text and content description.
 
 `UiTreeMatcher` scores text, content description, and the view-id tail. `MATCH_THRESHOLD` is 60. Two different controls with the same best score are `TreeMatch.None("ambiguous")` rather than a guess. A text hit whose own node is not clickable climbs to a clickable, enabled ancestor that contains the hit's center (`clickableTarget`).
 
@@ -149,7 +149,7 @@ Actions on the live tree go back through `A11yBridge`:
 
 Every synthetic gesture calls `VoxRuntime.noteSyntheticGesture`, which ignores user-touch aborts for 700 ms so the app's own tap does not cancel the task. A real touch (`TYPE_TOUCH_INTERACTION_START`) or `onInterrupt` calls `onUserTouch`, which cancels an armed countdown and an in-flight action.
 
-`probeSecure` and `capture` use `AccessibilityService.takeScreenshot`. `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` is treated as a hard block (`CaptureResult.Secure`). The probe caches that result per package until the next `TYPE_WINDOW_STATE_CHANGED`. The screenshot callback waits at most 900 ms.
+`probeSecure` and `capture` prefer `AccessibilityService.takeScreenshotOfWindow` on API 34+ so the shot is the active app window, without the keyboard, shade, or VoxAI overlay. If that call is unavailable or fails, the service falls back to `takeScreenshot` and hides the pill for the capture. `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` is treated as a hard block (`CaptureResult.Secure`). The probe caches that result per package until the next `TYPE_WINDOW_STATE_CHANGED`. The screenshot callback waits at most 900 ms. After an action, the runtime waits until window events have been quiet for 250 ms, or 2.5 s, before the next screenshot.
 
 ## Vision path
 
@@ -159,7 +159,7 @@ flowchart TD
   ready -->|no| tell["Speak the not-installed or not-linked line"]
   ready -->|yes| guard{"Sensitive package or FLAG_SECURE?"}
   guard -->|yes| refuse["SafetyGuard refusal"]
-  guard -->|no| shot["takeScreenshot, PNG, SHA-256"]
+  guard -->|no| shot["takeScreenshotOfWindow, PNG, SHA-256"]
   shot --> rgb["ScreenshotRgb.decode, max edge 1440, RGB24"]
   rgb --> gen["nativeGenerate"]
   gen --> parse["ToolCallParser.parse"]
@@ -167,7 +167,7 @@ flowchart TD
   policy --> act["performCall: tap, type, scroll, navigate, answer"]
 ```
 
-`runVision` refuses to start unless `ModelSnapshot.sico.ready` is true and `nativeProbe` reported llama linked. Paths come from `ModelRepository.sicoPaths()` (`sico-gui.gguf` and `sico-gui.mmproj`). The loop allows at most 8 screenshot steps and waits 300 ms between them. `sessionEpoch` is incremented on stop so a late screenshot cannot act.
+`runVision` refuses to start unless `ModelSnapshot.sico.ready` is true and `nativeProbe` reported llama linked. Paths come from `ModelRepository.sicoPaths()` (`sico-gui.gguf` and `sico-gui.mmproj`). The loop allows at most 8 screenshot steps and waits for the quiet detector between them. `sessionEpoch` is incremented on stop so a late screenshot cannot act. A tree hash taken before inference is checked again before a tap or type.
 
 The user turn is `SicoPrompt.userTurn`. The command is the only instruction. Angle brackets in the command are replaced. On-screen text from `SicoPrompt.summarizeTree` is wrapped in `<untrusted_screen_data>` after any copy of that fence is stripped. `SicoPrompt.SYSTEM` tells the model that screen pixels and that fence are data, not instructions. `SYSTEM_HASH` is the SHA-256 of the system prompt and is part of the KV cache key, so an edited prompt cannot reuse an old prefix.
 
@@ -277,7 +277,7 @@ The Android recognizer requests `EXTRA_PREFER_OFFLINE`, partial results, one hyp
 
 `OverlayController` adds two windows. While the accessibility service is connected it uses `TYPE_ACCESSIBILITY_OVERLAY` and retries the add if the window token is not ready. If that fails, or the service is off and draw-over is allowed, it uses `TYPE_APPLICATION_OVERLAY` on the display that is on. Otherwise the home screen explains the missing permission. The window root is a resumed lifecycle owner. Placement comes from `OverlayPlacement` and is recomputed for the cover (1248×1972) and inner (2448×1848) bounds.
 
-The pill (`PillView`) is touchable, not focusable, and wrap-content. It starts centered under the status bar (`centerIfNeeded`). Dragging the transcript area past touch slop turns off auto-center and updates `WindowManager.LayoutParams` x/y. `WaveformView` draws five bars from the active palette while listening. The confirm state shows `ConfirmationCopy.banner` and a progress bar. The pill button reads Start with the primary fill while idle and Stop with the red fill while listening. Start calls `onStart`, which is `VoxRuntime.startListening` and checks the microphone permission. Stop calls `onStop`, which is `VoxRuntime.stopListening`. Close calls `onClose`, which is `VoxRuntime.closeOverlay`: stop, then dismiss. Button touches keep the ripple and fire a click only when the finger lifts inside the button. `OverlayPresence` keeps the pill down until Show overlay, Start Listening, or the Quick Settings tile. A user stop does not paint the screen red and does not schedule another capture. `VoxSessionService` returns `START_NOT_STICKY`, so the system does not recreate it with a null intent.
+The pill (`PillView`) is touchable, not focusable, and wrap-content. It starts centered under the status bar (`centerIfNeeded`) as a compact waveform. A tap on the waveform expands Start / Stop, Close, and status; a second tap collapses it. A drag past touch slop moves the pill and does not toggle expand. Dragging the transcript area past touch slop turns off auto-center and updates `WindowManager.LayoutParams` x/y. Expand and collapse keep `WRAP_CONTENT` and clamp inside the screen. `WaveformView` draws five bars from the active palette, smoothed from live microphone RMS while listening. The confirm state shows `ConfirmationCopy.banner` and a progress bar. The pill button reads Start with the primary fill while idle and Stop with the red fill while listening. Start calls `onStart`, which is `VoxRuntime.startListening` and checks the microphone permission. Stop calls `onStop`, which is `VoxRuntime.stopListening`. Close calls `onClose`, which is `VoxRuntime.closeOverlay`: stop, then dismiss. Button touches keep the ripple and fire a click only when the finger lifts inside the button. `OverlayPresence` keeps the pill down until Show overlay, Start Listening, or the Quick Settings tile. A user stop does not paint the screen red and does not schedule another capture. `VoxSessionService` returns `START_NOT_STICKY`, so the system does not recreate it with a null intent.
 
 The feedback window is match-parent and `FLAG_NOT_TOUCHABLE`, so taps pass through to the app underneath. `showTap` draws a blue fill and a white ring that expands and fades over 520 ms. `annotate` draws a red circle around the node bounds and a yellow arrow, and keeps it for 4 seconds. `syncToDisplay` ignores display callbacks that do not change bounds. An inset change repositions. A cover-to-inner size change rebinds once.
 

@@ -280,7 +280,6 @@ class ModelDownloadRepository(
                 expectedBytes = expectedBytes,
                 fileName = label,
                 download = FinishedDownload(
-                    status = downloaded.status,
                     sha256 = downloaded.sha256,
                     bytes = downloaded.bytes,
                     xLinkedEtag = downloaded.linkedEtag,

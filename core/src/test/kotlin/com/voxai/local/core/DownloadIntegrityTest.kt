@@ -51,7 +51,6 @@ class DownloadIntegrityTest {
                 expectedBytes = 64,
                 fileName = fileName,
                 download = FinishedDownload(
-                    status = status,
                     sha256 = pin,
                     bytes = 64,
                     xLinkedEtag = null,
@@ -68,7 +67,7 @@ class DownloadIntegrityTest {
             pinnedSha256 = pin,
             expectedBytes = 12,
             fileName = fileName,
-            download = FinishedDownload(200, pin, 12, xLinkedEtag = xet, etag = "\"$xet\""),
+            download = FinishedDownload(pin, 12, xLinkedEtag = xet, etag = "\"$xet\""),
         )
         assertTrue(decision is HashDecision.Match)
         assertTrue(DownloadVerifier.decide(pin, xet, pin) is HashDecision.Match)
@@ -86,7 +85,7 @@ class DownloadIntegrityTest {
             pinnedSha256 = digest,
             expectedBytes = good.size.toLong(),
             fileName = "vocab.txt",
-            download = FinishedDownload(200, Sha256.hex(part.readBytes()), part.length(), null, "\"$xet\""),
+            download = FinishedDownload(Sha256.hex(part.readBytes()), part.length(), null, "\"$xet\""),
         )
         assertTrue(first is HashDecision.Mismatch)
         assertEquals(DownloadVerifier.checksumMessage("vocab.txt"), (first as HashDecision.Mismatch).reason)
@@ -99,7 +98,7 @@ class DownloadIntegrityTest {
             pinnedSha256 = digest,
             expectedBytes = good.size.toLong(),
             fileName = "vocab.txt",
-            download = FinishedDownload(200, Sha256.hex(part.readBytes()), part.length(), null, "\"$xet\""),
+            download = FinishedDownload(Sha256.hex(part.readBytes()), part.length(), null, "\"$xet\""),
         )
         assertTrue(retry is HashDecision.Match)
         assertFalse(DownloadResume.shouldCleanRetry(attempt = 1, integrityFailed = false))
@@ -118,7 +117,7 @@ class DownloadIntegrityTest {
                 pinnedSha256 = pinLocal,
                 expectedBytes = 16,
                 fileName = "decoder.int8.onnx",
-                download = FinishedDownload(200, bad, 16, null, "\"$xet\""),
+                download = FinishedDownload(bad, 16, null, "\"$xet\""),
             )
             assertTrue(decision is HashDecision.Mismatch)
             part.delete()

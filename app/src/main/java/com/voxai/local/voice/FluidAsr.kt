@@ -120,6 +120,11 @@ class FluidAsr(context: Context) {
         while (running) {
             val count = audio.read(shorts, 0, shorts.size)
             if (count <= 0) continue
+            val frame = if (count == shorts.size) shorts else shorts.copyOf(count)
+            val level = com.voxai.local.core.overlay.MicLevel.fromRms(
+                com.voxai.local.core.voice.EnergyVad.rms(frame),
+            )
+            main.post { listener.onMicLevel(level) }
             val samples = FloatArray(count) { index -> shorts[index] / 32768f }
             try {
                 localVad.acceptWaveform(samples)

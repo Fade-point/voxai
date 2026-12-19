@@ -29,12 +29,15 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import com.voxai.local.R
 import com.voxai.local.core.overlay.OverlayDisplay
+import com.voxai.local.core.overlay.MicLevel
 import com.voxai.local.core.overlay.OverlayDisplaySync
+import com.voxai.local.core.overlay.OverlayExpandMachine
 import com.voxai.local.core.overlay.OverlayFlag
 import com.voxai.local.core.overlay.OverlayPlacement
 import com.voxai.local.core.overlay.OverlaySyncAction
 import com.voxai.local.core.overlay.OverlayWindowKind
 import com.voxai.local.core.overlay.OverlayTouch
+import com.voxai.local.core.overlay.OverlayPillChrome
 import com.voxai.local.core.overlay.OverlayWindows
 import com.voxai.local.core.overlay.PillListenButton
 import com.voxai.local.core.overlay.PillListenStyle
@@ -86,6 +89,8 @@ class OverlayController(
     private var lastPillY = Int.MIN_VALUE
     private var lastPillWidth = Int.MIN_VALUE
     private var lastPillHeight = Int.MIN_VALUE
+    private var movedPastSlop = false
+    private val expand = OverlayExpandMachine()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val themeStore = ThemeStore(context)
     private var stopThemeListen: (() -> Unit)? = null
@@ -126,9 +131,13 @@ class OverlayController(
             pill.onStart = { onStart?.invoke() }
             pill.onStop = { onStop?.invoke() }
             pill.onClose = { onClose?.invoke() }
+            pill.onExpandChanged = { clampPill() }
             pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
+            pill.waveformTouch.setOnTouchListener { _, event -> waveformGesture(event) }
             listenersReady = true
         }
+        expand.onShow()
+        pill.resetExpand()
         if (scope.isDestroyed()) scope = OverlayWindowScope()
         scope.attach(pill)
         scope.attach(feedback)
@@ -138,7 +147,7 @@ class OverlayController(
         feedback.alpha = 1f
         applyTheme()
         refreshDisplay()
-        val layout = OverlayPlacement.center(display, pill.width, pill.height)
+        val layout = OverlayPlacement.center(display, pill.width, pill.height, collapsed = !pill.expanded)
         pillParams.x = layout.x
         pillParams.y = layout.y
         pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -181,6 +190,8 @@ class OverlayController(
             runCatching { windowManager.removeView(feedback) }
             attached = false
         }
+        expand.onDismiss()
+        pill.resetExpand()
         scope.destroy()
         lastPillX = Int.MIN_VALUE
         lastPillY = Int.MIN_VALUE
@@ -240,6 +251,40 @@ class OverlayController(
         pill.flash()
     }
 
+    /** Hide the pill and ripples for a full-display screenshot fallback. */
+    fun hideForCapture() {
+        if (!attached) return
+        pill.visibility = View.INVISIBLE
+        feedback.visibility = View.INVISIBLE
+    }
+
+    /** Restore the pill and ripples after a full-display screenshot fallback. */
+    fun restoreAfterCapture() {
+        if (!attached) return
+        pill.visibility = View.VISIBLE
+        feedback.visibility = View.VISIBLE
+        pill.alpha = 1f
+        feedback.alpha = 1f
+    }
+
+    /**
+     * Temporarily make the pill click-through so a synthetic gesture is not
+     * swallowed. Restore touchability after the gesture.
+     */
+    fun setPillTouchable(touchable: Boolean) {
+        if (!attached) return
+        val apply = Runnable {
+            if (!attached) return@Runnable
+            pillParams.flags = if (touchable) {
+                pillParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            } else {
+                pillParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            runCatching { windowManager.updateViewLayout(pill, pillParams) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+    }
+
     /**
      * Display or configuration callback.
      *
@@ -296,7 +341,7 @@ class OverlayController(
         refreshDisplay()
         val measuredWidth = pill.width
         val measuredHeight = pill.height
-        val layout = OverlayPlacement.center(display, measuredWidth, measuredHeight)
+        val layout = OverlayPlacement.center(display, measuredWidth, measuredHeight, collapsed = !pill.expanded)
         val unmeasured = measuredWidth <= 0 || measuredHeight <= 0
         val nextWidth = if (unmeasured) layout.widthPx else WindowManager.LayoutParams.WRAP_CONTENT
         val nextHeight = if (unmeasured) layout.heightPx else WindowManager.LayoutParams.WRAP_CONTENT
@@ -354,6 +399,36 @@ class OverlayController(
         layoutListenerRegistered = false
     }
 
+    private fun waveformGesture(event: MotionEvent): Boolean {
+        val handled = drag(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP && !movedPastSlop) {
+            if (pill.toggleExpand()) clampPill()
+        }
+        return handled || event.actionMasked == MotionEvent.ACTION_UP
+    }
+
+    private fun clampPill() {
+        if (!attached) return
+        pill.post {
+            if (!attached) return@post
+            refreshDisplay()
+            pillParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+            pillParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+            val layout = OverlayPlacement.drag(
+                display,
+                pill.width.coerceAtLeast(1),
+                pill.height.coerceAtLeast(1),
+                pillParams.x,
+                pillParams.y,
+                collapsed = !pill.expanded,
+            )
+            pillParams.x = layout.x
+            pillParams.y = layout.y
+            runCatching { windowManager.updateViewLayout(pill, pillParams) }
+            rememberLayout()
+        }
+    }
+
     private fun drag(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -361,13 +436,21 @@ class OverlayController(
                 downRawY = event.rawY
                 dragOriginX = pillParams.x
                 dragOriginY = pillParams.y
+                movedPastSlop = false
+                expand.onPointerDown()
+                pill.markPointerDown()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = (event.rawX - downRawX).toInt()
                 val dy = (event.rawY - downRawY).toInt()
                 val slop = ViewConfiguration.get(context).scaledTouchSlop
-                if (abs(dx) > slop || abs(dy) > slop) autoCenter = false
+                if (abs(dx) > slop || abs(dy) > slop) {
+                    autoCenter = false
+                    movedPastSlop = true
+                    expand.onDragPastSlop()
+                    pill.markDragPastSlop()
+                }
                 refreshDisplay()
                 val layout = OverlayPlacement.drag(
                     display,
@@ -375,6 +458,7 @@ class OverlayController(
                     pill.height,
                     dragOriginX + dx,
                     dragOriginY + dy,
+                    collapsed = !pill.expanded,
                 )
                 pillParams.x = layout.x
                 pillParams.y = layout.y
@@ -392,6 +476,11 @@ class OverlayController(
                     runCatching { windowManager.updateViewLayout(pill, pillParams) }
                     rememberLayout()
                 }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                expand.onPointerUp()
+                pill.markPointerUp()
                 return true
             }
         }
@@ -492,6 +581,11 @@ private class WaveformView(context: android.content.Context) : View(context) {
     var idleColor: Int = VoxPalettes.dark.waveIdle
     var activeColor: Int = VoxPalettes.dark.waveActive
     var activeAltColor: Int = VoxPalettes.dark.waveActiveAlt
+    var level: Float = 0f
+        set(value) {
+            field = MicLevel.smooth(field, value)
+            if (!animator.isStarted) invalidate()
+        }
     var listening: Boolean = false
         set(value) {
             field = value
@@ -499,6 +593,7 @@ private class WaveformView(context: android.content.Context) : View(context) {
                 if (!animator.isStarted) animator.start()
             } else {
                 animator.cancel()
+                level = 0f
                 invalidate()
             }
         }
@@ -513,11 +608,12 @@ private class WaveformView(context: android.content.Context) : View(context) {
         val gap = width * 0.08f
         val barWidth = (width - gap * (bars + 1)) / bars
         for (index in 0 until bars) {
+            val wave = sin((phase * Math.PI * 2.0) + index * 0.85).toFloat()
+            val shape = 0.55f + 0.45f * ((wave + 1f) / 2f)
             val amp = if (!listening) {
-                0.28f
+                0.22f + 0.08f * shape
             } else {
-                val wave = sin((phase * Math.PI * 2.0) + index * 0.85).toFloat()
-                0.25f + 0.75f * ((wave + 1f) / 2f)
+                (0.18f + 0.82f * level.coerceIn(0f, 1f)) * shape
             }
             val barHeight = height * amp
             val left = gap + index * (barWidth + gap)
@@ -535,9 +631,14 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
     private val answer = TextView(context)
     val dragHandle: LinearLayout
+    val waveformTouch: View
+        get() = waveform
     var onStart: (() -> Unit)? = null
     var onStop: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
+    var onExpandChanged: (() -> Unit)? = null
+    private val expand = OverlayExpandMachine()
+    val expanded: Boolean get() = expand.expanded
     private var seenFlash = 0
     private var palette: VoxPalette = VoxPalettes.dark
     private var listening = false
@@ -557,7 +658,9 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        waveform.layoutParams = LayoutParams(dp(44), dp(36))
+        waveform.layoutParams = LayoutParams(dp(52), dp(40))
+        waveform.isClickable = true
+        waveform.contentDescription = "VoxAI waveform"
         dragHandle = LinearLayout(context).apply {
             orientation = VERTICAL
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -626,14 +729,77 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         addView(answer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         contentDescription = "VoxAI"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        minimumWidth = dp(280)
-        minimumHeight = dp(64)
+        minimumWidth = dp(72)
+        minimumHeight = dp(56)
         applyPalette(initialPalette())
+        applyExpand()
+    }
+
+    fun resetExpand() {
+        expand.onDismiss()
+        applyExpand()
+    }
+
+    fun markPointerDown() {
+        expand.onPointerDown()
+    }
+
+    fun markDragPastSlop() {
+        expand.onDragPastSlop()
+    }
+
+    fun markPointerUp() {
+        expand.onPointerUp()
+    }
+
+    fun toggleExpand(): Boolean {
+        val changed = expand.onWaveformTap(movedPastSlop = expand.dragging)
+        if (changed) {
+            applyExpand()
+            onExpandChanged?.invoke()
+        }
+        return changed
+    }
+
+    private fun applyExpand() {
+        val show = expand.expanded
+        dragHandle.visibility = if (show) VISIBLE else GONE
+        stopButton.visibility = if (show) VISIBLE else GONE
+        closeButton.visibility = if (show) VISIBLE else GONE
+        if (!show) {
+            answer.visibility = GONE
+            progress.visibility = GONE
+        }
+        val pad = if (show) dp(12) else dp(8)
+        setPadding(pad, pad, pad, pad)
+        minimumWidth = if (show) dp(280) else dp(72)
+        minimumHeight = if (show) dp(64) else dp(56)
+        waveform.layoutParams = LayoutParams(if (show) dp(44) else dp(52), if (show) dp(36) else dp(40))
+        waveform.alpha = OverlayPillChrome.WAVEFORM_ALPHA
+        applyPillChrome()
+        requestLayout()
+    }
+
+    private fun applyPillChrome() {
+        background = pillBackground(expand.expanded)
+        alpha = 1f
+    }
+
+    private fun pillBackground(expanded: Boolean): GradientDrawable {
+        val fill = OverlayPillChrome.withAlpha(palette.pill, OverlayPillChrome.fillAlpha(expanded))
+        return GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(32).toFloat()
+            val strokeAlpha = OverlayPillChrome.strokeAlpha(expanded)
+            if (strokeAlpha > 0f) {
+                setStroke(dp(1).coerceAtLeast(1), OverlayPillChrome.withAlpha(palette.outline, strokeAlpha))
+            }
+        }
     }
 
     fun applyPalette(next: VoxPalette) {
         palette = next
-        background = rounded(next.pill, 32)
+        applyPillChrome()
         transcript.setTextColor(next.onPill)
         meta.setTextColor(next.pillMuted)
         answer.setTextColor(next.onAnswer)
@@ -646,6 +812,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         waveform.idleColor = next.waveIdle
         waveform.activeColor = next.waveActive
         waveform.activeAltColor = next.waveActiveAlt
+        waveform.alpha = OverlayPillChrome.WAVEFORM_ALPHA
         waveform.invalidate()
     }
 
@@ -667,7 +834,12 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     fun render(state: VoxUiState) {
         listening = state.listening
         applyListenChrome()
+        if (state.confirming && expand.expandForConfirm()) {
+            applyExpand()
+            onExpandChanged?.invoke()
+        }
         waveform.listening = state.listening && !state.confirming
+        waveform.level = if (state.listening) state.micLevel else 0f
         transcript.text = when {
             state.partial.isNotBlank() -> state.partial
             state.transcript.isNotBlank() -> state.transcript
@@ -679,13 +851,18 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
             state.latencyLabel.isNotBlank() -> state.latencyLabel
             else -> state.status
         }
-        progress.visibility = if (state.confirming) VISIBLE else GONE
-        progress.progress = (state.confirmFraction * 1000f).toInt().coerceIn(0, 1000)
-        if (state.answer.isBlank()) {
+        if (!expand.expanded) {
+            progress.visibility = GONE
             answer.visibility = GONE
         } else {
-            answer.visibility = VISIBLE
-            answer.text = state.answer
+            progress.visibility = if (state.confirming) VISIBLE else GONE
+            progress.progress = (state.confirmFraction * 1000f).toInt().coerceIn(0, 1000)
+            if (state.answer.isBlank()) {
+                answer.visibility = GONE
+            } else {
+                answer.visibility = VISIBLE
+                answer.text = state.answer
+            }
         }
         if (state.flashToken != seenFlash) {
             seenFlash = state.flashToken
@@ -704,8 +881,9 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         val max = (resources.displayMetrics.widthPixels * 0.92f).toInt()
         val incoming = MeasureSpec.getSize(widthMeasureSpec)
         val mode = MeasureSpec.getMode(widthMeasureSpec)
-        val chosen = when (mode) {
-            MeasureSpec.UNSPECIFIED -> max
+        val chosen = when {
+            !expand.expanded -> incoming.coerceAtLeast(minimumWidth).coerceAtMost(max)
+            mode == MeasureSpec.UNSPECIFIED -> max
             else -> incoming.coerceAtMost(max)
         }
         super.onMeasure(MeasureSpec.makeMeasureSpec(chosen, MeasureSpec.AT_MOST), heightMeasureSpec)

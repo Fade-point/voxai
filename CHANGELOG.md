@@ -10,6 +10,31 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+Reliability and action-safety pass. `versionCode=8`.
+
+### Added
+
+- Post-action waits use an accessibility quiet detector: 250 ms with no window-state or window-content change, capped at 2.5 s.
+- A window-generation and UI-tree hash is taken before vision inference and checked again before a tap or type. A mismatch aborts the stale action. A real screen touch pauses automation.
+- Typing tries `ACTION_SET_TEXT`, then the API 33+ accessibility `InputConnection`, then a readback. Clipboard is not used.
+- Automated taps and typing are refused on password fields, API 34+ accessibility-data-sensitive nodes, permission-controller and package-installer windows, and a locked screen. Enter-to-Send is blocked on sensitive actions.
+- OTP, 2FA, CAPTCHA, and biometric challenge screens hand control back with "Verification needed — please finish on screen".
+- The accessibility tree walks windows topmost-first and skips occluded, tiny, invisible, and off-screen nodes.
+- On API 34+, screenshots use `takeScreenshotOfWindow` for the active app window. Full-display capture hides the pill only as a fallback.
+- A listening session stops after 10 minutes.
+- Onboarding and Permissions show a local-only privacy notice before Accessibility Settings.
+- The overlay opens as a compact voice-reactive waveform. A tap expands the full pill; a second tap collapses it. A drag does not toggle. The compact pill is semi-transparent; the expanded pill is fully opaque.
+
+### Changed
+
+- `versionName` 1.3.0, `versionCode` 8. The download user agent is `VoxAI/1.3.0`.
+
+### Security
+
+- Password, sensitive, installer, keyguard, and verification screens stay manual. Screen content and audio stay on the phone.
+
 ## [1.2.3] - 2026-12-19
 
 Recommended-model checksum fix, byte-weighted download progress, a single Home Start / Stop control, and a warmer Material 3 palette. `versionCode=7`.
@@ -147,7 +172,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Fade-point/voxai/compare/v1.2.3...v1.3.0
 [1.2.3]: https://github.com/Fade-point/voxai/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/Fade-point/voxai/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Fade-point/voxai/compare/v1.2.0...v1.2.1

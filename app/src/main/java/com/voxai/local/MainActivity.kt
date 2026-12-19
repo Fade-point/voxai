@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
+import com.voxai.local.core.safety.PrivacyNotice
 import com.voxai.local.core.theme.ThemeMode
 import com.voxai.local.core.theme.VoxPalettes
 import com.voxai.local.core.theme.isSystemDark
@@ -91,6 +95,8 @@ class MainActivity : ComponentActivity() {
             val snapshot = remember(revision) { runtime.snapshot() }
             var tabName by rememberSaveable { mutableStateOf(VoxTab.HOME.name) }
             val tab = VoxTab.entries.firstOrNull { it.name == tabName } ?: VoxTab.HOME
+            var showAccessibilityNotice by rememberSaveable { mutableStateOf(false) }
+            val requestAccessibility = { showAccessibilityNotice = true }
             DisposableEffect(themeStore) {
                 val stop = themeStore.listen { themeMode = it }
                 onDispose { stop() }
@@ -110,7 +116,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onSubmit = { runtime.submitUtterance(it) },
                 onOpenModels = { tabName = VoxTab.MODELS.name },
-                onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
+                onAccessibility = requestAccessibility,
                 onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
                 onPermissions = { askPermissions() },
                 onBrightness = { open(Settings.ACTION_MANAGE_WRITE_SETTINGS, packageUri()) },
@@ -120,7 +126,6 @@ class MainActivity : ComponentActivity() {
                     step = 0
                     guideDone = false
                 },
-                onShowOverlay = { runtime.showOverlay() },
                 onHideOverlay = { runtime.hideOverlay() },
                 onInstallFluid = {
                     tabName = VoxTab.MODELS.name
@@ -128,6 +133,26 @@ class MainActivity : ComponentActivity() {
                 },
             )
             VoxTheme(mode = themeMode, systemDark = systemDark) {
+                if (showAccessibilityNotice) {
+                    AlertDialog(
+                        onDismissRequest = { showAccessibilityNotice = false },
+                        title = { Text(PrivacyNotice.TITLE) },
+                        text = { Text(PrivacyNotice.BODY) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showAccessibilityNotice = false
+                                    open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null)
+                                },
+                            ) { Text(PrivacyNotice.CONTINUE) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showAccessibilityNotice = false }) {
+                                Text(PrivacyNotice.CANCEL)
+                            }
+                        },
+                    )
+                }
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                     if (!guideDone) {
                         VoxOnboarding(
@@ -140,7 +165,7 @@ class MainActivity : ComponentActivity() {
                                 guideDone = true
                             },
                             onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
-                            onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
+                            onAccessibility = requestAccessibility,
                             onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
                             onPermissions = { askPermissions() },
                             onInstall = { runtime.installRecommended() },

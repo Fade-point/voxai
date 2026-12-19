@@ -73,7 +73,6 @@ object DownloadVerifier {
 
 /** One finished HTTP body plus the headers a checksum gate may inspect. */
 data class FinishedDownload(
-    val status: Int,
     val sha256: String,
     val bytes: Long,
     val xLinkedEtag: String?,

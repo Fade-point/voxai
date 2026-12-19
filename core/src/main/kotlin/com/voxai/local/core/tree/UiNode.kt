@@ -15,24 +15,39 @@ data class RectI(
 
     /** True when the point is inside, excluding the right and bottom edges. */
     fun contains(x: Int, y: Int): Boolean = x in left until right && y in top until bottom
+
+    /** True when this rectangle shares any pixel with [other]. */
+    fun intersects(other: RectI): Boolean {
+        return left < other.right && right > other.left && top < other.bottom && bottom > other.top
+    }
+
+    /** True when [inner] sits entirely inside this rectangle. */
+    fun covers(inner: RectI): Boolean {
+        return inner.left >= left && inner.top >= top && inner.right <= right && inner.bottom <= bottom
+    }
 }
 
 /**
  * Snapshot of one accessibility node.
  *
- * Password nodes are stored with empty [text] and [contentDescription]. [label]
- * prefers text, then the content description, then the view-id tail.
+ * Password and [sensitive] nodes are stored with empty [text] and
+ * [contentDescription]. [label] prefers text, then the content description,
+ * then the view-id tail.
  */
 data class UiNode(
     val text: String = "",
     val contentDescription: String = "",
     val className: String = "",
     val viewId: String = "",
+    val hintText: String = "",
     val clickable: Boolean = false,
     val editable: Boolean = false,
     val password: Boolean = false,
+    val sensitive: Boolean = false,
     val enabled: Boolean = true,
     val focused: Boolean = false,
+    val visible: Boolean = true,
+    val inputType: Int = 0,
     val bounds: RectI = RectI(0, 0, 0, 0),
     val children: List<UiNode> = emptyList(),
 ) {
@@ -40,6 +55,10 @@ data class UiNode(
         get() = when {
             text.isNotBlank() -> text
             contentDescription.isNotBlank() -> contentDescription
+            hintText.isNotBlank() -> hintText
             else -> viewId.substringAfterLast('/')
         }
+
+    /** Password, API 34+ accessibility-data-sensitive, or a private input type. */
+    val privateField: Boolean get() = password || sensitive
 }
