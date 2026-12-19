@@ -3,6 +3,8 @@ package com.voxai.local.data
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
+import com.voxai.local.core.io.BoundedIo
+import com.voxai.local.core.io.BoundedIoException
 import com.voxai.local.core.model.ArchiveEntry
 import com.voxai.local.core.model.ArchiveGuard
 import com.voxai.local.core.model.ImportResult as StoredResult
@@ -158,7 +160,9 @@ class ModelRepository(private val context: Context) {
         unpack.mkdirs()
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                zipFile.outputStream().use { output -> input.copyTo(output) }
+                zipFile.outputStream().use { output ->
+                    BoundedIo.copyCapped(input, output, ArchiveGuard.MAX_TOTAL_BYTES)
+                }
             } ?: return ImportResult.Failed("That archive couldn't be read.")
             ZipFile(zipFile).use { zip ->
                 val planned = zip.entries().toList().map { entry ->
@@ -167,6 +171,7 @@ class ModelRepository(private val context: Context) {
                 if (ArchiveGuard.problem(planned, unpack) != null) {
                     return ImportResult.Failed("That archive was rejected.")
                 }
+                var extracted = 0L
                 for (entry in zip.entries()) {
                     if (entry.isDirectory) continue
                     val relative = entry.name.replace('\\', '/')
@@ -174,7 +179,13 @@ class ModelRepository(private val context: Context) {
                         ?: return ImportResult.Failed("That archive was rejected.")
                     target.parentFile?.mkdirs()
                     zip.getInputStream(entry).use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                        target.outputStream().use { output ->
+                            extracted += BoundedIo.copyCapped(
+                                input,
+                                output,
+                                ArchiveGuard.MAX_TOTAL_BYTES - extracted,
+                            )
+                        }
                     }
                 }
             }
@@ -188,6 +199,8 @@ class ModelRepository(private val context: Context) {
             }
             if (stored == 0) ImportResult.Failed("No model files were found in that archive.")
             else ImportResult.Stored("", stored.toLong())
+        } catch (_: BoundedIoException) {
+            ImportResult.Failed("That archive was rejected.")
         } catch (_: Exception) {
             ImportResult.Failed("That archive could not be imported.")
         } finally {

@@ -42,7 +42,7 @@ class HfNetworkPolicyTest {
         assertFalse(HfNetworkPolicy.methodAllowed("POST"))
         assertTrue(HfNetworkPolicy.methodAllowed("GET"))
         assertTrue(HfNetworkPolicy.methodAllowed("HEAD"))
-        assertEquals("VoxAI/1.2.0", HfNetworkPolicy.USER_AGENT)
+        assertEquals("VoxAI/1.2.1", HfNetworkPolicy.USER_AGENT)
     }
 
     @Test

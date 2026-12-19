@@ -5,6 +5,7 @@ import android.hardware.display.DisplayManager
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
+import com.voxai.local.core.overlay.OverlaySyncAction
 import com.voxai.local.core.overlay.OverlayWindowKind
 import com.voxai.local.ui.VoxUiState
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,8 @@ class DrawOverlayPresenter(
     context: Context,
     private val scope: CoroutineScope,
     private val states: StateFlow<VoxUiState>,
+    private val onStop: () -> Unit,
+    private val onClose: () -> Unit,
 ) {
     private val app = context.applicationContext
     private var controller: OverlayController? = null
@@ -41,6 +44,8 @@ class DrawOverlayPresenter(
         if (existing == null || !existing.isAttached()) {
             existing?.release()
             val created = OverlayController(windowContext, OverlayWindowKind.APPLICATION)
+            created.onStop = onStop
+            created.onClose = onClose
             controller = created
             if (!created.attachNow()) {
                 created.release()
@@ -60,11 +65,19 @@ class DrawOverlayPresenter(
 
     fun onScreenChanged() {
         val current = controller ?: return
-        if (current.isAttached()) current.onScreenChanged()
+        if (!current.isAttached()) return
+        if (current.syncToDisplay() == OverlaySyncAction.REBIND) {
+            hide()
+            ensureShown()
+        }
     }
 
     fun hide() {
         controller?.release()
         controller = null
+    }
+
+    fun render(state: VoxUiState) {
+        controller?.render(state)
     }
 }

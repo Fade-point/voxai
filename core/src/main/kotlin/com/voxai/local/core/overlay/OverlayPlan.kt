@@ -82,12 +82,13 @@ object OverlayWindows {
         OverlayFlag.TRANSLUCENT,
     )
 
-    /** Feedback window: click-through so taps reach the app underneath. */
+    /** Feedback window: click-through so taps reach the pill and the app underneath. */
     fun feedbackFlags(): Set<OverlayFlag> = setOf(
         OverlayFlag.NOT_FOCUSABLE,
         OverlayFlag.LAYOUT_IN_SCREEN,
         OverlayFlag.HARDWARE_ACCELERATED,
         OverlayFlag.NOT_TOUCHABLE,
+        OverlayFlag.NOT_TOUCH_MODAL,
         OverlayFlag.TRANSLUCENT,
     )
 }

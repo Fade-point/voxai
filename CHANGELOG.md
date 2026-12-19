@@ -10,6 +10,27 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-19
+
+Overlay stability, a reliable Stop, a Close button, quiet listening, and a top-corner hamburger menu. `versionCode=5`.
+
+### Fixed
+
+- The listening pill no longer flickers or strobes a white outer glow. Display callbacks that only report brightness or refresh rate leave the windows in place. The pill rebinds only when the cover (1248×1972) and inner (2448×1848) sizes actually change. Elevation shadow is off. Layout updates run only when the window position or size changed.
+- Stop and Close on the pill receive taps, with press feedback. The pill window stays touchable; the feedback window stays click-through.
+- Stop, Close, the notification action, the Quick Settings tile, the in-app button, and a spoken "stop" or "cancel" release `AudioRecord` and destroy `SpeechRecognizer`, end the microphone foreground service, update the pill out of Listening, and do not start capture again.
+- Unmatched speech no longer speaks "I didn't catch a command." The pill shows a short status line instead.
+- Android speech fallback no longer plays a start/stop beep on every cycle. Earcon streams are restored immediately after the beep window. Alarm, ring, and call volumes are not changed.
+
+### Added
+
+- Close (X) on the pill stops listening and removes the overlay until the user shows it again from Home, Start Listening, or the Quick Settings tile.
+- Top-right hamburger menu with Home / Controls, Local Models, Settings & Appearance, and Permissions / Diagnostics. The same menu is used on the cover and the inner screen.
+
+### Security
+
+- Hugging Face text responses are read through a bounded character loop. Zip import counts decompressed bytes while copying and rejects an archive that exceeds the cap.
+
 ## [1.2.0] - 2026-12-18
 
 Overlay visibility and a guided on-device model setup. `versionCode=4`.
@@ -85,7 +106,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/Fade-point/voxai/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Fade-point/voxai/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Fade-point/voxai/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Fade-point/voxai/compare/v1.0.0...v1.1.0

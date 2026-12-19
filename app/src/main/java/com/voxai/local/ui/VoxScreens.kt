@@ -16,6 +16,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -76,7 +86,16 @@ data class HomeActions(
     val onRestricted: () -> Unit,
     val onResetGuide: () -> Unit,
     val onShowOverlay: () -> Unit,
+    val onHideOverlay: () -> Unit,
 )
+
+/** Destinations opened from the top-corner hamburger. */
+enum class VoxTab {
+    HOME,
+    MODELS,
+    SETTINGS,
+    DIAGNOSTICS,
+}
 
 /**
  * Fold decision for this window.
@@ -114,6 +133,83 @@ fun FoldDecision.describe(): String = when (paneMode) {
 }
 
 /**
+ * Top app bar with a top-right hamburger. The selected section is owned by the
+ * caller so a fold keeps it. Cover and inner screen use the same chrome.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VoxShell(
+    tab: VoxTab,
+    onTab: (VoxTab) -> Unit,
+    posture: FoldDecision,
+    content: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    Scaffold(
+        containerColor = scheme.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(tab.label(), color = scheme.onSurface)
+                        Text(
+                            posture.describe(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                Icons.Filled.Menu,
+                                contentDescription = "Open menu",
+                                tint = scheme.onSurface,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            VoxTab.entries.forEach { item ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            item.label(),
+                                            color = if (tab == item) scheme.primary else scheme.onSurface,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onTab(item)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = scheme.surfaceContainerLow,
+                    titleContentColor = scheme.onSurface,
+                    actionIconContentColor = scheme.onSurface,
+                ),
+            )
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) { content() }
+    }
+}
+
+private fun VoxTab.label(): String = when (this) {
+    VoxTab.HOME -> "Home / Controls"
+    VoxTab.MODELS -> "Local Models"
+    VoxTab.SETTINGS -> "Settings & Appearance"
+    VoxTab.DIAGNOSTICS -> "Permissions / Diagnostics"
+}
+
+/**
  * Home screen. One column on the cover, two panes unfolded or in book posture,
  * and a vertical split in tabletop posture. The theme control is on every layout.
  */
@@ -140,11 +236,9 @@ fun VoxHome(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Header(posture)
-                ThemeCard(themeMode, onTheme)
                 ListenCard(state, actions)
                 CommandCard(actions)
                 StatusCard(state, actions)
-                SafetyCard()
             }
             PaneMode.TWO_PANE -> Row(
                 modifier = Modifier
@@ -170,7 +264,6 @@ fun VoxHome(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    ThemeCard(themeMode, onTheme)
                     StatusCard(state, actions)
                     SafetyCard()
                 }
@@ -184,7 +277,6 @@ fun VoxHome(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Header(posture)
-                    ThemeCard(themeMode, onTheme)
                     StatusCard(state, actions)
                 }
                 Spacer(Modifier.height(28.dp))
@@ -260,9 +352,22 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
             Spacer(Modifier.height(6.dp))
             Text(state.status, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (state.overlayAttached) "Overlay on · ${state.overlayDetail}" else "Overlay · ${state.overlayDetail}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        VoxPrimaryButton(
+            text = if (state.overlayAttached && !state.overlayDismissed) "Hide overlay" else "Show overlay",
+            onClick = {
+                if (state.overlayAttached && !state.overlayDismissed) actions.onHideOverlay() else actions.onShowOverlay()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+        )
         if (!state.overlayAttached) {
-            Spacer(Modifier.height(10.dp))
-            Text(state.overlayDetail, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
             Spacer(Modifier.height(8.dp))
             if (state.askDrawOverlay) {
                 VoxPrimaryButton(
@@ -275,7 +380,6 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
             if (state.askAccessibility) {
                 VoxTextButton("Turn on accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
             }
-            VoxTextButton("Try the pill again", actions.onShowOverlay, Modifier.fillMaxWidth())
         }
         if (state.confirming) {
             Spacer(Modifier.height(10.dp))
@@ -362,16 +466,23 @@ private fun StatusCard(state: VoxUiState, actions: HomeActions) {
         StatusLine("Accessibility", if (state.accessibilityOn) "On" else "Off")
         StatusLine("Microphone", if (state.micGranted) "Allowed" else "Needed")
         StatusLine("Overlay", if (state.overlayAttached) state.overlayDetail else state.overlayDetail.ifBlank { "Not attached" })
+        StatusLine("Notifications", if (state.notificationsGranted) "Allowed" else "Needed")
         Spacer(Modifier.height(8.dp))
+        if (!state.accessibilityOn || !state.micGranted || !state.notificationsGranted) {
+            Text(
+                "Finish the missing permission so listening and the pill can run.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!state.accessibilityOn) VoxTextButton("Accessibility", actions.onAccessibility)
-            if (!state.micGranted) VoxTextButton("Microphone", actions.onPermissions)
+            if (!state.micGranted || !state.notificationsGranted) VoxTextButton("Microphone", actions.onPermissions)
         }
-        VoxTextButton("Local models", actions.onOpenModels)
-        VoxTextButton("Overlay permission", actions.onOverlay)
-        VoxTextButton("Allow brightness", actions.onBrightness)
-        VoxTextButton("Restricted settings", actions.onRestricted)
-        VoxTextButton("Show setup again", actions.onResetGuide)
+        if (!state.overlayGranted && !state.accessibilityOn) {
+            VoxTextButton("Overlay permission", actions.onOverlay)
+        }
     }
 }
 
@@ -554,7 +665,7 @@ fun VoxModels(
     onDownload: (String) -> Unit,
     onImport: () -> Unit,
     onDelete: (ModelKind) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     themeMode: ThemeMode,
     onTheme: (ThemeMode) -> Unit,
 ) {
@@ -584,7 +695,7 @@ fun VoxModels(
                 search()
                 import()
                 installed()
-                VoxTextButton("Back", onBack)
+                if (onBack != null) VoxTextButton("Back", onBack)
             }
         } else {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -601,7 +712,7 @@ fun VoxModels(
                 ) {
                     import()
                     installed()
-                    VoxTextButton("Back", onBack)
+                    if (onBack != null) VoxTextButton("Back", onBack)
                 }
             }
         }
@@ -799,5 +910,73 @@ private fun InstalledCard(snapshot: ModelSnapshot, onDelete: (ModelKind) -> Unit
 fun rememberModelNote(state: VoxUiState): String {
     return remember(state.modelLine, state.inferenceLine, state.sttLine) {
         "${state.modelLine}. ${state.inferenceLine}. ${state.sttLine}."
+    }
+}
+
+/** Theme, safety, and privacy. */
+@Composable
+fun VoxSettings(
+    themeMode: ThemeMode,
+    onTheme: (ThemeMode) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Settings & Appearance", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        SoftCard {
+            ThemeSelector(mode = themeMode, onSelect = onTheme)
+        }
+        SafetyCard()
+        SoftCard {
+            Text("Privacy", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Speech, screenshots, and commands stay on this phone. Listening stays quiet: no start beep, no stop chime, and unmatched speech is not spoken back. Model files download only after you tap install, and only from Hugging Face. Closing the pill stops the microphone and removes the overlay until you show it again.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
+        }
+    }
+}
+
+/** Permissions, grants, and on-device readiness. */
+@Composable
+fun VoxDiagnostics(
+    state: VoxUiState,
+    actions: HomeActions,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Permissions / Diagnostics", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        SoftCard {
+            StatusLine("Accessibility", if (state.accessibilityOn) "On" else "Off")
+            StatusLine("Microphone", if (state.micGranted) "Allowed" else "Needed")
+            StatusLine("Notifications", if (state.notificationsGranted) "Allowed" else "Needed")
+            StatusLine("Draw over apps", if (state.overlayGranted) "Allowed" else "Needed")
+            StatusLine("Speech", state.sttLine)
+            StatusLine("Vision", state.modelLine)
+            StatusLine("Runtime", state.inferenceLine)
+            StatusLine("Memory", state.ramLine.ifBlank { "Reading this phone" })
+            Spacer(Modifier.height(8.dp))
+            VoxTextButton("Accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
+            VoxTextButton("Microphone and notifications", actions.onPermissions, Modifier.fillMaxWidth())
+            VoxTextButton("Overlay permission", actions.onOverlay, Modifier.fillMaxWidth())
+            VoxTextButton("Allow brightness", actions.onBrightness, Modifier.fillMaxWidth())
+            VoxTextButton("Restricted settings", actions.onRestricted, Modifier.fillMaxWidth())
+            VoxTextButton("Show setup again", actions.onResetGuide, Modifier.fillMaxWidth())
+        }
     }
 }

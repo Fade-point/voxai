@@ -1,5 +1,6 @@
 package com.voxai.local.net
 
+import com.voxai.local.core.io.BoundedIo
 import com.voxai.local.core.model.Sha256
 import com.voxai.local.core.net.HfNetworkPolicy
 import com.voxai.local.core.net.PolicyDecision
@@ -26,7 +27,7 @@ class HfHttpClient {
         return try {
             val status = connection.responseCode
             if (status !in 200..299) error("status-$status")
-            connection.inputStream.bufferedReader().use { it.readText() }.take(MAX_TEXT)
+            connection.inputStream.bufferedReader().use { BoundedIo.readChars(it, MAX_TEXT) }
         } finally {
             connection.disconnect()
         }

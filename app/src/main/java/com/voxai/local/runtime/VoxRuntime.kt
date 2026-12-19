@@ -15,6 +15,8 @@ import androidx.core.content.ContextCompat
 import com.voxai.local.core.catalog.GATED_MESSAGE
 import com.voxai.local.core.command.Layer
 import com.voxai.local.core.overlay.OverlayGate
+import com.voxai.local.core.overlay.OverlayPresence
+import com.voxai.local.core.voice.ListenControl
 import com.voxai.local.core.command.MediaControl
 import com.voxai.local.core.command.ParsedCommand
 import com.voxai.local.core.command.ScrollDirection
@@ -45,6 +47,7 @@ import com.voxai.local.core.vision.VisionController
 import com.voxai.local.core.vision.VisionOutcome
 import com.voxai.local.core.vision.VisionRequest
 import com.voxai.local.core.vision.selectInferenceBackend
+import com.voxai.local.core.voice.CommandFeedback
 import com.voxai.local.core.voice.SttBackend
 import com.voxai.local.data.ImportResult
 import com.voxai.local.data.ModelRepository
@@ -123,10 +126,14 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     private var plan = ResourcePlan(RamTier.GB_12, 4, 3072, 3584, 2, true)
     private var modelsChecked = false
     private val sessionEpoch = AtomicInteger(0)
-    @Volatile private var listenWanted = false
+    private val listenControl = ListenControl()
+    private val overlayPresence = OverlayPresence()
     private var commandEpoch = 0
 
     init {
+        scope.launch {
+            state.collect { snapshot -> pushOverlay(snapshot) }
+        }
         scope.launch(Dispatchers.Default) {
             val memory = ActivityManager.MemoryInfo()
             app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
@@ -168,8 +175,15 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         }
     }
 
+    /** True when attach retries and display callbacks may put the pill back. */
+    fun overlayMayAttach(): Boolean = overlayPresence.mayAttach()
+
     /** Show the pill for the current host, or explain which permission is missing. */
     fun ensureOverlay() {
+        if (!overlayPresence.mayAttach()) {
+            hideOverlayWindows()
+            return
+        }
         val host = overlayHost
         if (host != null) {
             host.ensureOverlay()
@@ -178,12 +192,43 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         showDrawOverlayOrAsk()
     }
 
+    /** Home Show overlay. Clears a previous Close or Hide. */
+    fun showOverlay() {
+        overlayPresence.requestShow()
+        ensureOverlay()
+    }
+
+    /** Home Hide overlay. Leaves listening alone. */
+    fun hideOverlay() {
+        overlayPresence.requestHide()
+        hideOverlayWindows()
+        state.update {
+            it.copy(
+                overlayAttached = false,
+                overlayDismissed = true,
+                overlayDetail = "Hidden",
+            )
+        }
+    }
+
+    /** Pill Close. Stops capture and keeps the overlay dismissed. */
+    fun closeOverlay() {
+        stopListening()
+        hideOverlay()
+    }
+
     /** The accessibility window is on screen. Hide a draw-over fallback if one was up. */
     fun onOverlayShown(accessibility: Boolean, detail: String) {
+        if (!overlayPresence.mayAttach()) {
+            hideOverlayWindows()
+            return
+        }
+        overlayPresence.markAttached()
         if (accessibility) drawOverlay?.hide()
         state.update {
             it.copy(
                 overlayAttached = true,
+                overlayDismissed = false,
                 overlayDetail = if (accessibility) "On · accessibility overlay" else "On · display over other apps",
                 askDrawOverlay = false,
                 askAccessibility = !accessibility && !it.accessibilityOn,
@@ -193,9 +238,22 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         SafeLog.code(if (accessibility) "overlay.a11y" else "overlay.draw")
     }
 
+    /** Windows came down. Does not clear a user dismiss. */
+    fun onOverlayHidden() {
+        overlayPresence.markDetached()
+        state.update {
+            it.copy(
+                overlayAttached = false,
+                overlayDismissed = overlayPresence.dismissed,
+                overlayDetail = if (overlayPresence.dismissed) "Hidden" else it.overlayDetail,
+            )
+        }
+    }
+
     /** Accessibility attach failed. Try draw-over, or surface the permission card. */
     fun onAccessibilityOverlayFailed(code: String) {
         SafeLog.code("overlay.attach.fail")
+        if (!overlayPresence.mayAttach()) return
         if (Settings.canDrawOverlays(app) && presenter().ensureShown()) {
             onOverlayShown(accessibility = false, detail = "application-overlay")
             return
@@ -217,12 +275,13 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Fold or rotation. Both overlay hosts reattach onto the display that is on. */
     fun onDisplayChanged() {
+        if (!overlayPresence.mayAttach()) return
         overlayHost?.refreshOverlay()
         drawOverlay?.onScreenChanged()
     }
 
     /** True only after [startListening] and until [stopListening]. A sticky service restart must not treat this as true. */
-    fun listeningRequested(): Boolean = listenWanted
+    fun listeningRequested(): Boolean = listenControl.mayCapture()
 
     /** Start the microphone foreground service, or ask for the permission first. */
     fun startListening() {
@@ -230,7 +289,8 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             state.update { it.copy(status = "Allow the microphone to listen.") }
             return
         }
-        listenWanted = true
+        listenControl.start()
+        overlayPresence.requestShow()
         ensureOverlay()
         val intent = Intent(app, VoxSessionService::class.java).setAction(VoxSessionService.ACTION_LISTEN)
         ContextCompat.startForegroundService(app, intent)
@@ -238,8 +298,8 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Called by the session service once it is in the foreground. */
     fun onSessionReady(host: SessionHost, controller: SpeechController) {
-        if (!listenWanted) {
-            controller.stop()
+        if (!listenControl.mayCapture()) {
+            controller.release()
             host.shutdown()
             return
         }
@@ -266,7 +326,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
      * Does not flash the screen. Late recognizer callbacks cannot start listening again.
      */
     fun stopListening() {
-        listenWanted = false
+        listenControl.stop()
         sessionEpoch.incrementAndGet()
         nativeRuntime.requestStop()
         cancelConfirmation(flash = false)
@@ -276,8 +336,9 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         val host = session
         speech = null
         session = null
-        controller?.stop()
+        controller?.release()
         host?.shutdown()
+        runCatching { app.stopService(Intent(app, VoxSessionService::class.java)) }
         state.update {
             it.copy(
                 listening = false,
@@ -289,6 +350,14 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             )
         }
         SafeLog.code("session.stop")
+        pushOverlay(state.value)
+    }
+
+    /** Keep the pill in sync after Stop, even if a collector missed the frame. */
+    private fun pushOverlay(snapshot: VoxUiState) {
+        if (!overlayPresence.mayAttach()) return
+        overlayHost?.renderOverlay(snapshot)
+        drawOverlay?.render(snapshot)
     }
 
     /** Abort an armed countdown or an in-flight action. Ignored for 700 ms after our own gesture. */
@@ -515,7 +584,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Partial speech. An abort phrase stops the session before it is shown as a command. */
     override fun onPartial(text: String) {
-        if (!listenWanted) return
+        if (!listenControl.mayCapture()) return
         if (KillSwitch.isAbort(text)) {
             stopListening()
             return
@@ -525,7 +594,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Finished utterance. Stored as the transcript and submitted to the planner. */
     override fun onFinal(text: String) {
-        if (!listenWanted) return
+        if (!listenControl.mayCapture()) return
         val clean = text.trim()
         if (clean.isEmpty()) return
         state.update { it.copy(transcript = clean, partial = "") }
@@ -534,7 +603,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
 
     /** Recognizer error. Only a missing microphone permission changes the status line. */
     override fun onErrorCode(code: Int) {
-        if (!listenWanted) return
+        if (!listenControl.mayCapture()) return
         SafeLog.code("stt.$code")
         if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             state.update { it.copy(status = "Microphone permission is needed.") }
@@ -620,7 +689,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 is ParsedCommand.AskScreen -> runVision(command.question, routeMs, started)
                 is ParsedCommand.Unknown -> {
                     if (route.layer == Layer.VISION) runVision(command.utterance, routeMs, started)
-                    else deliver("I didn't catch a command.", "I didn't catch a command.", routeMs, started, answered = true)
+                    else deliverQuiet(CommandFeedback.UNMATCHED_STATUS, routeMs, started)
                 }
             }
         } catch (_: Exception) {
@@ -987,7 +1056,23 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 partial = "",
             )
         }
-        speech?.speak(answer ?: status)
+        val spoken = answer ?: status
+        if (CommandFeedback.shouldSpeak(spoken)) speech?.speak(spoken)
+    }
+
+    /** Status on the pill only. Does not talk over the user. */
+    private fun deliverQuiet(status: String, routeMs: Long, actionStarted: Long) {
+        if (sessionEpoch.get() != commandEpoch) return
+        val actionMs = (SystemClock.elapsedRealtime() - actionStarted).coerceAtLeast(0)
+        val label = LatencyReport(routeMs.coerceAtLeast(0), actionMs, answered = true).label()
+        state.update {
+            it.copy(
+                status = status,
+                answer = "",
+                latencyLabel = label,
+                partial = "",
+            )
+        }
     }
 
     private fun arm(label: String, action: () -> Unit) {
@@ -1113,7 +1198,14 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         setup.update { it.copy(activeVision = snap.sico.ready, activeSpeech = snap.fluid.complete) }
     }
 
+    private fun hideOverlayWindows() {
+        overlayHost?.hideOverlay()
+        drawOverlay?.hide()
+        overlayPresence.markDetached()
+    }
+
     private fun showDrawOverlayOrAsk() {
+        if (!overlayPresence.mayAttach()) return
         val granted = Settings.canDrawOverlays(app)
         if (granted && presenter().ensureShown()) {
             onOverlayShown(accessibility = false, detail = "application-overlay")
@@ -1131,7 +1223,13 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     }
 
     private fun presenter(): DrawOverlayPresenter {
-        return drawOverlay ?: DrawOverlayPresenter(app, scope, state).also { drawOverlay = it }
+        return drawOverlay ?: DrawOverlayPresenter(
+            app,
+            scope,
+            state,
+            onStop = { stopListening() },
+            onClose = { closeOverlay() },
+        ).also { drawOverlay = it }
     }
 
     private fun finishSetup(error: String?, warning: String) {

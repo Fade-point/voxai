@@ -11,6 +11,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.voxai.local.core.voice.ListenSession
+import com.voxai.local.core.voice.QuietListen
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -50,6 +51,8 @@ class SpeechController(
     private var speaking = false
     private val pending = ArrayDeque<String>()
     private var restart: Runnable? = null
+    private val earcon = EarconGuard(appContext)
+    private val restoreEarcon = Runnable { earcon.restore() }
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -97,22 +100,33 @@ class SpeechController(
      * Later recognizer callbacks for this capture cannot open the microphone again.
      */
     fun stop() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            fluid.pause()
+            main.post { stop() }
+            return
+        }
         captureToken = gate.stop()
         speaking = false
         pending.clear()
         restart?.let { main.removeCallbacks(it) }
         restart = null
         fluid.pause()
-        stopRecognizer()
+        destroyRecognizer()
+        main.removeCallbacks(restoreEarcon)
+        earcon.restore()
         tts?.stop()
     }
 
     /** [stop], then destroy the recognizer, Fluid models, and TTS. */
     fun release() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            fluid.pause()
+            main.post { release() }
+            return
+        }
         stop()
         fluid.release()
-        recognizer?.destroy()
-        recognizer = null
+        destroyRecognizer()
         tts?.shutdown()
         tts = null
         ttsReady = false
@@ -132,7 +146,10 @@ class SpeechController(
         tts?.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE)
     }
 
-    override fun onReadyForSpeech(params: Bundle?) = Unit
+    override fun onReadyForSpeech(params: Bundle?) {
+        main.removeCallbacks(restoreEarcon)
+        earcon.restore()
+    }
 
     override fun onBeginningOfSpeech() = Unit
 
@@ -147,6 +164,8 @@ class SpeechController(
     override fun onError(error: Int) {
         val token = captureToken
         if (!gate.isLive(token)) return
+        main.removeCallbacks(restoreEarcon)
+        earcon.restore()
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             listener.onErrorCode(error)
             return
@@ -161,6 +180,8 @@ class SpeechController(
     override fun onResults(results: Bundle?) {
         val token = captureToken
         if (!gate.isLive(token)) return
+        main.removeCallbacks(restoreEarcon)
+        earcon.restore()
         val text = firstText(results)
         if (!text.isNullOrEmpty()) listener.onFinal(text)
         if (!speaking && gate.shouldRestart(token, ListenSession.EndKind.RESULT, null)) {
@@ -206,9 +227,15 @@ class SpeechController(
             }
         }
         try {
+            earcon.silence()
+            main.removeCallbacks(restoreEarcon)
+            main.postDelayed(restoreEarcon, QuietListen.EARCON_RESTORE_MS)
             recognizer?.startListening(recognizerIntent())
         } catch (_: SecurityException) {
+            earcon.restore()
             listener.onErrorCode(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+        } catch (_: RuntimeException) {
+            earcon.restore()
         }
     }
 
@@ -221,6 +248,27 @@ class SpeechController(
         }
     }
 
+    /** Cancel and destroy on this thread. Callers already run on the main looper. */
+    private fun destroyRecognizer() {
+        val current = recognizer ?: return
+        recognizer = null
+        try {
+            current.stopListening()
+        } catch (_: RuntimeException) {
+            // Already idle.
+        }
+        try {
+            current.cancel()
+        } catch (_: RuntimeException) {
+            // Already cancelled.
+        }
+        try {
+            current.destroy()
+        } catch (_: RuntimeException) {
+            // Already destroyed.
+        }
+    }
+
     private fun scheduleRestart(token: Long) {
         restart?.let { main.removeCallbacks(it) }
         val runnable = Runnable {
@@ -228,7 +276,7 @@ class SpeechController(
             startRecognizer()
         }
         restart = runnable
-        main.postDelayed(runnable, RESTART_DELAY_MS)
+        main.postDelayed(runnable, QuietListen.RESTART_DELAY_MS.toLong())
     }
 
     private fun flushPending() {
@@ -244,6 +292,10 @@ class SpeechController(
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, QuietListen.COMPLETE_SILENCE_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, QuietListen.POSSIBLY_COMPLETE_SILENCE_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, QuietListen.MINIMUM_LENGTH_MS)
+            putExtra("android.speech.extra.DICTATION_MODE", true)
         }
     }
 
@@ -254,6 +306,5 @@ class SpeechController(
     companion object {
         private const val UTTERANCE = "vox"
         private const val MAX_SPOKEN = 400
-        private const val RESTART_DELAY_MS = 280L
     }
 }

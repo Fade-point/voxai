@@ -14,13 +14,20 @@ import com.voxai.local.runtime.VoxRuntime
 class VoxApp : Application() {
     lateinit var runtime: VoxRuntime
         private set
+    private var lastWidthDp = -1
+    private var lastHeightDp = -1
 
     override fun onCreate() {
         super.onCreate()
         runtime = VoxRuntime(this)
+        lastWidthDp = resources.configuration.screenWidthDp
+        lastHeightDp = resources.configuration.screenHeightDp
         registerComponentCallbacks(object : ComponentCallbacks2 {
             override fun onConfigurationChanged(newConfig: Configuration) {
-                runtime.onDisplayChanged()
+                val sizeChanged = newConfig.screenWidthDp != lastWidthDp || newConfig.screenHeightDp != lastHeightDp
+                lastWidthDp = newConfig.screenWidthDp
+                lastHeightDp = newConfig.screenHeightDp
+                if (sizeChanged) runtime.onDisplayChanged()
             }
 
             override fun onLowMemory() {

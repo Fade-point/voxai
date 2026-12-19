@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +34,10 @@ import com.voxai.local.ui.HomeActions
 import com.voxai.local.ui.VoxHome
 import com.voxai.local.ui.VoxModels
 import com.voxai.local.ui.VoxOnboarding
+import com.voxai.local.ui.VoxDiagnostics
+import com.voxai.local.ui.VoxSettings
+import com.voxai.local.ui.VoxShell
+import com.voxai.local.ui.VoxTab
 import com.voxai.local.ui.rememberFoldDecision
 import com.voxai.local.ui.rememberModelNote
 import com.voxai.local.ui.theme.VoxTheme
@@ -50,7 +55,6 @@ class MainActivity : ComponentActivity() {
     private val store by lazy { OnboardingStore(this) }
     private val themeStore by lazy { ThemeStore(this) }
     private val configTick = mutableIntStateOf(0)
-    private var showModels by mutableStateOf(false)
     private var guideDone by mutableStateOf(false)
     private var step by mutableIntStateOf(0)
     private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
@@ -85,6 +89,8 @@ class MainActivity : ComponentActivity() {
             val posture = rememberFoldDecision(configurationTick)
             val revision = state.modelsRevision
             val snapshot = remember(revision) { runtime.snapshot() }
+            var tabName by rememberSaveable { mutableStateOf(VoxTab.HOME.name) }
+            val tab = VoxTab.entries.firstOrNull { it.name == tabName } ?: VoxTab.HOME
             DisposableEffect(themeStore) {
                 val stop = themeStore.listen { themeMode = it }
                 onDispose { stop() }
@@ -93,10 +99,29 @@ class MainActivity : ComponentActivity() {
                 themeStore.update(selected)
                 themeMode = selected
             }
+            val actions = HomeActions(
+                onToggleListen = {
+                    if (state.listening) runtime.stopListening() else runtime.startListening()
+                },
+                onSubmit = { runtime.submitUtterance(it) },
+                onOpenModels = { tabName = VoxTab.MODELS.name },
+                onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
+                onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
+                onPermissions = { askPermissions() },
+                onBrightness = { open(Settings.ACTION_MANAGE_WRITE_SETTINGS, packageUri()) },
+                onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
+                onResetGuide = {
+                    store.setDone(false)
+                    step = 0
+                    guideDone = false
+                },
+                onShowOverlay = { runtime.showOverlay() },
+                onHideOverlay = { runtime.hideOverlay() },
+            )
             VoxTheme(mode = themeMode, systemDark = systemDark) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    when {
-                        !guideDone -> VoxOnboarding(
+                    if (!guideDone) {
+                        VoxOnboarding(
                             step = step,
                             state = state,
                             setup = setup,
@@ -114,46 +139,46 @@ class MainActivity : ComponentActivity() {
                             themeMode = themeMode,
                             onTheme = onTheme,
                         )
-                        showModels -> VoxModels(
-                            snapshot = snapshot,
-                            setup = setup,
+                    } else {
+                        VoxShell(
+                            tab = tab,
+                            onTab = { tabName = it.name },
                             posture = posture,
-                            importing = state.importing,
-                            note = rememberModelNote(state),
-                            onInstall = { runtime.installRecommended() },
-                            onCancelInstall = { runtime.cancelSetup() },
-                            onSearch = { runtime.searchModels(it) },
-                            onDownload = { runtime.downloadAlternative(it) },
-                            onImport = { picker.launch(arrayOf("*/*")) },
-                            onDelete = { runtime.deleteModel(it) },
-                            onBack = { showModels = false },
-                            themeMode = themeMode,
-                            onTheme = onTheme,
-                        )
-                        else -> VoxHome(
-                            state = state,
-                            posture = posture,
-                            actions = HomeActions(
-                                onToggleListen = {
-                                    if (state.listening) runtime.stopListening() else runtime.startListening()
-                                },
-                                onSubmit = { runtime.submitUtterance(it) },
-                                onOpenModels = { showModels = true },
-                                onAccessibility = { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
-                                onOverlay = { open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()) },
-                                onPermissions = { askPermissions() },
-                                onBrightness = { open(Settings.ACTION_MANAGE_WRITE_SETTINGS, packageUri()) },
-                                onRestricted = { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()) },
-                                onResetGuide = {
-                                    store.setDone(false)
-                                    step = 0
-                                    guideDone = false
-                                },
-                                onShowOverlay = { runtime.ensureOverlay() },
-                            ),
-                            themeMode = themeMode,
-                            onTheme = onTheme,
-                        )
+                        ) {
+                            when (tab) {
+                                VoxTab.HOME -> VoxHome(
+                                    state = state,
+                                    posture = posture,
+                                    actions = actions,
+                                    themeMode = themeMode,
+                                    onTheme = onTheme,
+                                )
+                                VoxTab.MODELS -> VoxModels(
+                                    snapshot = snapshot,
+                                    setup = setup,
+                                    posture = posture,
+                                    importing = state.importing,
+                                    note = rememberModelNote(state),
+                                    onInstall = { runtime.installRecommended() },
+                                    onCancelInstall = { runtime.cancelSetup() },
+                                    onSearch = { runtime.searchModels(it) },
+                                    onDownload = { runtime.downloadAlternative(it) },
+                                    onImport = { picker.launch(arrayOf("*/*")) },
+                                    onDelete = { runtime.deleteModel(it) },
+                                    onBack = null,
+                                    themeMode = themeMode,
+                                    onTheme = onTheme,
+                                )
+                                VoxTab.SETTINGS -> VoxSettings(
+                                    themeMode = themeMode,
+                                    onTheme = onTheme,
+                                )
+                                VoxTab.DIAGNOSTICS -> VoxDiagnostics(
+                                    state = state,
+                                    actions = actions,
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -74,21 +74,32 @@ class FluidAsr(context: Context) {
         return true
     }
 
-    /** Stop the pump and release `AudioRecord`. Models stay loaded. */
+    /**
+     * Stop the pump and release `AudioRecord`. Models stay loaded.
+     *
+     * [AudioRecord.stop] runs before the join so a blocking `read` returns
+     * and the OS can drop the microphone indicator.
+     */
     fun pause() {
         running = false
-        val worker = thread
-        if (worker != null && Thread.currentThread() !== worker) worker.join(800)
-        thread = null
         val audio = record
-        record = null
         if (audio != null) {
             try {
                 audio.stop()
             } catch (_: IllegalStateException) {
                 // Already stopped.
             }
-            audio.release()
+        }
+        val worker = thread
+        if (worker != null && Thread.currentThread() !== worker) worker.join(800)
+        thread = null
+        record = null
+        if (audio != null) {
+            try {
+                audio.release()
+            } catch (_: RuntimeException) {
+                // Already released.
+            }
         }
     }
 

@@ -47,6 +47,7 @@ data class VoxUiState(
     val accessibilityOn: Boolean = false,
     val overlayGranted: Boolean = false,
     val overlayAttached: Boolean = false,
+    val overlayDismissed: Boolean = false,
     val overlayDetail: String = "Not attached",
     val askDrawOverlay: Boolean = false,
     val askAccessibility: Boolean = false,
