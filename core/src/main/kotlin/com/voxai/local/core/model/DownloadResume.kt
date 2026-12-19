@@ -58,6 +58,34 @@ object DownloadResume {
     fun keepPart(cancelled: Boolean, hashMismatch: Boolean, corrupt: Boolean): Boolean {
         return !cancelled && !hashMismatch && !corrupt
     }
+
+    /**
+     * Apply a resume decision to the `.part` file before the body is written.
+     * A `200` after `Range` was sent truncates to 0 bytes. Never append onto
+     * leftover bytes when the server ignored Range.
+     */
+    fun preparePart(dest: java.io.File, decision: ResumeDecision): Boolean {
+        return when (decision) {
+            ResumeDecision.APPEND -> dest.isFile
+            ResumeDecision.WRITE_FROM_ZERO, ResumeDecision.RESTART -> {
+                truncate(dest)
+                false
+            }
+            ResumeDecision.VERIFY_EXISTING, ResumeDecision.FAIL -> dest.isFile
+        }
+    }
+
+    /** Delete leftover bytes so the next write starts at offset 0. */
+    fun truncate(dest: java.io.File) {
+        dest.parentFile?.mkdirs()
+        if (dest.exists()) dest.delete()
+        dest.outputStream().use { }
+    }
+
+    /** True when a checksum or size failure should retry once from byte 0. */
+    fun shouldCleanRetry(attempt: Int, integrityFailed: Boolean): Boolean {
+        return integrityFailed && attempt == 0
+    }
 }
 
 enum class ResumeDecision {

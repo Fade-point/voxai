@@ -101,7 +101,12 @@ class MainActivity : ComponentActivity() {
             }
             val actions = HomeActions(
                 onToggleListen = {
-                    if (state.listening) runtime.stopListening() else runtime.startListening()
+                    if (state.listening) {
+                        runtime.stopListening()
+                    } else {
+                        if (!state.micGranted || !state.notificationsGranted) askPermissions()
+                        runtime.startListening()
+                    }
                 },
                 onSubmit = { runtime.submitUtterance(it) },
                 onOpenModels = { tabName = VoxTab.MODELS.name },
@@ -171,8 +176,6 @@ class MainActivity : ComponentActivity() {
                                     onImport = { picker.launch(arrayOf("*/*")) },
                                     onDelete = { runtime.deleteModel(it) },
                                     onBack = null,
-                                    themeMode = themeMode,
-                                    onTheme = onTheme,
                                 )
                                 VoxTab.SETTINGS -> VoxSettings(
                                     themeMode = themeMode,

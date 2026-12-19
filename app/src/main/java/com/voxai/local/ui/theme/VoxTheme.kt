@@ -1,7 +1,6 @@
 package com.voxai.local.ui.theme
 
 import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,13 +8,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -46,8 +42,8 @@ private val VoxType = Typography(
 /**
  * Material 3 theme for the selected Bright, Dark, or System mode.
  *
- * Dynamic color is used on Android 12 and later, then repaired so text and controls
- * stay readable. The static [com.voxai.local.core.theme.VoxPalettes] are the fallback.
+ * Bright, Dark, and System use the static [com.voxai.local.core.theme.VoxPalettes]
+ * so indigo, teal, and amber stay consistent and contrast-checked.
  */
 @Composable
 fun VoxTheme(
@@ -56,14 +52,8 @@ fun VoxTheme(
     content: @Composable () -> Unit,
 ) {
     val dark = mode.resolveDark(systemDark)
-    val context = LocalContext.current
     val fallback = if (dark) VoxPalettes.dark else VoxPalettes.light
-    val dynamic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        null
-    }
-    val resolved = if (dynamic == null) fallback else VoxPalettes.repair(dynamic.toPalette(fallback), fallback)
+    val resolved = VoxPalettes.repair(fallback, fallback)
     val scheme = resolved.toColorScheme(dark)
     val view = LocalView.current
     if (!view.isInEditMode) {

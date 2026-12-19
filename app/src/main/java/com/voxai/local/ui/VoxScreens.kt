@@ -1,9 +1,15 @@
 package com.voxai.local.ui
 
 import android.app.Activity
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,9 +21,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,9 +58,13 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -71,6 +89,7 @@ import com.voxai.local.data.ModelSnapshot
 import com.voxai.local.ui.theme.ThemeSelector
 import com.voxai.local.ui.theme.VoxOutlinedButton
 import com.voxai.local.ui.theme.VoxPrimaryButton
+import com.voxai.local.ui.theme.VoxStopButton
 import com.voxai.local.ui.theme.VoxTextButton
 import com.voxai.local.ui.theme.voxFieldColors
 
@@ -182,6 +201,18 @@ fun VoxShell(
                                             color = if (tab == item) scheme.primary else scheme.onSurface,
                                         )
                                     },
+                                    leadingIcon = {
+                                        IconBadge(
+                                            icon = item.icon(),
+                                            tint = item.tint(scheme.primary, scheme.secondary, scheme.tertiary, scheme.error),
+                                            container = item.container(
+                                                scheme.primaryContainer,
+                                                scheme.secondaryContainer,
+                                                scheme.tertiaryContainer,
+                                                scheme.errorContainer,
+                                            ),
+                                        )
+                                    },
                                     onClick = {
                                         menuOpen = false
                                         onTab(item)
@@ -210,9 +241,30 @@ private fun VoxTab.label(): String = when (this) {
     VoxTab.DIAGNOSTICS -> "Permissions / Diagnostics"
 }
 
+private fun VoxTab.icon(): ImageVector = when (this) {
+    VoxTab.HOME -> Icons.Filled.Home
+    VoxTab.MODELS -> Icons.Filled.Star
+    VoxTab.SETTINGS -> Icons.Filled.Settings
+    VoxTab.DIAGNOSTICS -> Icons.Filled.Info
+}
+
+private fun VoxTab.tint(primary: Color, secondary: Color, tertiary: Color, error: Color): Color = when (this) {
+    VoxTab.HOME -> primary
+    VoxTab.MODELS -> secondary
+    VoxTab.SETTINGS -> tertiary
+    VoxTab.DIAGNOSTICS -> error
+}
+
+private fun VoxTab.container(primary: Color, secondary: Color, tertiary: Color, error: Color): Color = when (this) {
+    VoxTab.HOME -> primary
+    VoxTab.MODELS -> secondary
+    VoxTab.SETTINGS -> tertiary
+    VoxTab.DIAGNOSTICS -> error
+}
+
 /**
  * Home screen. One column on the cover, two panes unfolded or in book posture,
- * and a vertical split in tabletop posture. The theme control is on every layout.
+ * and a vertical split in tabletop posture. Start and Stop live on the hero card.
  */
 @Composable
 fun VoxHome(
@@ -239,7 +291,7 @@ fun VoxHome(
             ) {
                 Header(posture)
                 FluidPromptCard(setup, actions)
-                ListenCard(state, actions)
+                ListenCard(state, setup, actions)
                 CommandCard(actions)
                 StatusCard(state, actions)
             }
@@ -258,7 +310,7 @@ fun VoxHome(
                 ) {
                     Header(posture)
                     FluidPromptCard(setup, actions)
-                    ListenCard(state, actions)
+                    ListenCard(state, setup, actions)
                     CommandCard(actions)
                 }
                 Column(
@@ -292,7 +344,7 @@ fun VoxHome(
                         .padding(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    ListenCard(state, actions)
+                    ListenCard(state, setup, actions)
                     CommandCard(actions)
                 }
             }
@@ -348,19 +400,77 @@ private fun FluidPromptCard(setup: ModelSetupUi, actions: HomeActions) {
 }
 
 @Composable
-private fun ListenCard(state: VoxUiState, actions: HomeActions) {
+private fun ListenCard(state: VoxUiState, setup: ModelSetupUi, actions: HomeActions) {
     val scheme = MaterialTheme.colorScheme
     val scale by animateFloatAsState(
         targetValue = if (state.listening) 1.03f else 1f,
         animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
         label = "listen",
     )
-    SoftCard {
+    val pulse = rememberInfiniteTransition(label = "hero-pulse")
+    val glow by pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (state.listening) 900 else 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hero-glow",
+    )
+    val start = if (state.listening) scheme.error else scheme.primary
+    val end = if (state.listening) scheme.tertiary else scheme.secondary
+    val onHero = if (state.listening) scheme.onErrorContainer else scheme.onPrimaryContainer
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        start.copy(alpha = 0.22f + 0.10f * glow),
+                        scheme.surfaceContainerHigh,
+                        end.copy(alpha = 0.18f + 0.10f * glow),
+                    ),
+                ),
+            )
+            .padding(18.dp),
+    ) {
         Text(
             if (state.listening) "Listening" else "Ready when you are",
             style = MaterialTheme.typography.titleLarge,
             color = scheme.onSurface,
         )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusPill(
+                text = if (state.listening) "Listening" else "Ready",
+                container = if (state.listening) scheme.errorContainer else scheme.secondaryContainer,
+                content = if (state.listening) scheme.onErrorContainer else scheme.onSecondaryContainer,
+            )
+            StatusPill(
+                text = if (state.overlayAttached) "Overlay on" else "Overlay off",
+                container = scheme.primaryContainer,
+                content = scheme.onPrimaryContainer,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusPill(
+                text = when {
+                    setup.activeVision && setup.activeSpeech -> "Models ready"
+                    setup.activeSpeech -> "Speech ready"
+                    setup.activeVision -> "Vision ready"
+                    else -> "Models needed"
+                },
+                container = if (setup.activeSpeech || setup.activeVision) scheme.secondaryContainer else scheme.tertiaryContainer,
+                content = if (setup.activeSpeech || setup.activeVision) scheme.onSecondaryContainer else scheme.onTertiaryContainer,
+            )
+            StatusPill(
+                text = if (state.micGranted && state.accessibilityOn) "Permissions ready" else "Permissions needed",
+                container = if (state.micGranted && state.accessibilityOn) scheme.secondaryContainer else scheme.tertiaryContainer,
+                content = if (state.micGranted && state.accessibilityOn) scheme.onSecondaryContainer else scheme.onTertiaryContainer,
+            )
+        }
         if (state.partial.isNotBlank() || state.transcript.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -384,24 +494,9 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
             Spacer(Modifier.height(6.dp))
             Text(state.status, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            if (state.overlayAttached) "Overlay on · ${state.overlayDetail}" else "Overlay · ${state.overlayDetail}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = scheme.onSurface,
-        )
-        Spacer(Modifier.height(8.dp))
-        VoxPrimaryButton(
-            text = if (state.overlayAttached && !state.overlayDismissed) "Hide overlay" else "Show overlay",
-            onClick = {
-                if (state.overlayAttached && !state.overlayDismissed) actions.onHideOverlay() else actions.onShowOverlay()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-        )
         if (!state.overlayAttached) {
-            Spacer(Modifier.height(8.dp))
             if (state.askDrawOverlay) {
+                Spacer(Modifier.height(8.dp))
                 VoxPrimaryButton(
                     text = "Allow display over other apps",
                     onClick = actions.onOverlay,
@@ -434,15 +529,24 @@ private fun ListenCard(state: VoxUiState, actions: HomeActions) {
         }
         if (state.answer.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            Text(state.answer, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+            Text(state.answer, style = MaterialTheme.typography.bodyLarge, color = onHero)
         }
         Spacer(Modifier.height(14.dp))
-        VoxPrimaryButton(
-            text = if (state.listening) "Stop listening" else "Listen",
-            onClick = actions.onToggleListen,
-            modifier = Modifier.fillMaxWidth().scale(scale),
-            shape = RoundedCornerShape(24.dp),
-        )
+        if (state.listening) {
+            VoxStopButton(
+                text = "Stop",
+                onClick = actions.onToggleListen,
+                modifier = Modifier.fillMaxWidth().scale(scale),
+                shape = RoundedCornerShape(24.dp),
+            )
+        } else {
+            VoxPrimaryButton(
+                text = "Start",
+                onClick = actions.onToggleListen,
+                modifier = Modifier.fillMaxWidth().scale(scale),
+                shape = RoundedCornerShape(24.dp),
+            )
+        }
     }
 }
 
@@ -546,6 +650,39 @@ private fun SafetyCard() {
             color = scheme.onSurface,
         )
     }
+}
+
+@Composable
+private fun IconBadge(icon: ImageVector, tint: Color, container: Color) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun CardHeading(icon: ImageVector, title: String, tint: Color, container: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        IconBadge(icon, tint, container)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, container: Color, content: Color) {
+    Text(
+        text,
+        color = content,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier
+            .background(container, RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
 }
 
 @Composable
@@ -698,8 +835,6 @@ fun VoxModels(
     onImport: () -> Unit,
     onDelete: (ModelKind) -> Unit,
     onBack: (() -> Unit)? = null,
-    themeMode: ThemeMode,
-    onTheme: (ThemeMode) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val recommended = @Composable {
@@ -717,7 +852,6 @@ fun VoxModels(
     ) {
         Text("Local models", style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
         Text(note, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        ThemeSelector(mode = themeMode, onSelect = onTheme, showDescription = false)
         if (posture.paneMode == PaneMode.SINGLE) {
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -812,7 +946,7 @@ private fun ModelInstallBlock(setup: ModelSetupUi, onInstall: () -> Unit, onCanc
 @Composable
 private fun RecommendedCard(setup: ModelSetupUi, onInstall: () -> Unit, onCancel: () -> Unit) {
     SoftCard {
-        Text("Recommended default", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        CardHeading(Icons.Filled.Star, "Recommended default", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
         Spacer(Modifier.height(6.dp))
         Text(
             "Sico-GUI-4B GGUF and mmproj, plus Fluid Speech Pro. The app checks each file and loads it. Silero VAD is already in the app.",
@@ -829,7 +963,7 @@ private fun SearchCard(setup: ModelSetupUi, onSearch: (String) -> Unit, onDownlo
     val scheme = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     SoftCard {
-        Text("Search Hugging Face", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        CardHeading(Icons.Filled.Search, "Search Hugging Face", scheme.primary, scheme.primaryContainer)
         Spacer(Modifier.height(6.dp))
         Text(
             "Find another GGUF. VoxAI pairs weights with an mmproj when one is published, then downloads and sets it up.",
@@ -885,7 +1019,7 @@ private fun SearchCard(setup: ModelSetupUi, onSearch: (String) -> Unit, onDownlo
 private fun ImportCard(importing: Boolean, onImport: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     SoftCard {
-        Text("Import your own", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        CardHeading(Icons.Filled.Add, "Import your own", scheme.tertiary, scheme.tertiaryContainer)
         Spacer(Modifier.height(6.dp))
         Text(
             "Choose .gguf weights, an mmproj .gguf, Fluid .onnx files, vocab.txt or tokens.txt, the .onnx.data files, or a .zip of those. They are copied into app storage and checked.",
@@ -906,7 +1040,7 @@ private fun ImportCard(importing: Boolean, onImport: () -> Unit) {
 private fun InstalledCard(snapshot: ModelSnapshot, onDelete: (ModelKind) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     SoftCard {
-        Text("On this phone", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+        CardHeading(Icons.Filled.Home, "On this phone", scheme.secondary, scheme.secondaryContainer)
         Spacer(Modifier.height(6.dp))
         Text(
             when {

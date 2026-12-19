@@ -8,9 +8,13 @@ import com.voxai.local.core.catalog.HfModelCard
 import com.voxai.local.core.catalog.TEXT_ONLY_WARNING
 import com.voxai.local.core.catalog.hfSearchQuery
 import com.voxai.local.core.catalog.hfTreePath
+import com.voxai.local.core.model.BundleProgress
 import com.voxai.local.core.model.CatalogArtifact
 import com.voxai.local.core.model.DefaultModelCatalog
+import com.voxai.local.core.model.DownloadIntegrity
+import com.voxai.local.core.model.DownloadResume
 import com.voxai.local.core.model.DownloadVerifier
+import com.voxai.local.core.model.FinishedDownload
 import com.voxai.local.core.model.HashDecision
 import com.voxai.local.core.model.ModelKind
 import com.voxai.local.core.model.StoragePlan
@@ -25,6 +29,8 @@ data class TransferTick(
     val fileCount: Int,
     val bytesRead: Long,
     val bytesTotal: Long,
+    val bundleBytesRead: Long = bytesRead,
+    val bundleBytesTotal: Long = bytesTotal,
 )
 
 /**
@@ -33,6 +39,8 @@ data class TransferTick(
  * Nothing here runs unless a screen calls it. Files land in the repository
  * only after the size and SHA-256 match. A cancel deletes the `.part` file.
  * A transient drop leaves `.part` so the next tap can resume with Range.
+ * A checksum or size mismatch deletes `.part` and retries that file once
+ * from byte 0 before the error is shown.
  */
 class ModelDownloadRepository(
     context: Context,
@@ -74,6 +82,8 @@ class ModelDownloadRepository(
         if (!StoragePlan.fits(models.availableBytes(), needed)) {
             return "Not enough free space. The bundle needs about 4.21 GB plus a little extra."
         }
+        val bundleTotal = files.sumOf { it.bytes }
+        var prior = 0L
         files.forEachIndexed { index, file ->
             if (cancel.get()) {
                 models.sweepDownloadParts()
@@ -83,11 +93,23 @@ class ModelDownloadRepository(
                 return "Download paused. Tap install to resume."
             }
             if (models.matchesStored(file.kind, file.sha256, file.bytes)) {
-                onProgress(TransferTick(file.fileName, index, files.size, file.bytes, file.bytes))
+                prior += file.bytes
+                onProgress(
+                    TransferTick(
+                        file.fileName,
+                        index,
+                        files.size,
+                        file.bytes,
+                        file.bytes,
+                        prior,
+                        bundleTotal,
+                    ),
+                )
                 return@forEachIndexed
             }
-            val failure = fetchPinned(file, index, files.size, onProgress)
+            val failure = fetchPinned(file, index, files.size, prior, bundleTotal, onProgress)
             if (failure != null) return failure
+            prior += file.bytes
         }
         return null
     }
@@ -114,6 +136,8 @@ class ModelDownloadRepository(
         if (!StoragePlan.fits(models.availableBytes(), needed)) {
             return InstallOutcome.Failed("Not enough free space for that model.")
         }
+        val bundleTotal = files.sumOf { it.first.size }
+        var prior = 0L
         files.forEachIndexed { index, (blob, kind) ->
             if (cancel.get()) {
                 models.sweepDownloadParts()
@@ -122,13 +146,21 @@ class ModelDownloadRepository(
             if (pause.get()) {
                 return InstallOutcome.Failed("Download paused. Tap install to resume.")
             }
-            val failure = fetchBlob(repoId, "main", blob, kind, index, files.size, onProgress)
+            val failure = fetchBlob(repoId, "main", blob, kind, index, files.size, prior, bundleTotal, onProgress)
             if (failure != null) return InstallOutcome.Failed(failure)
+            prior += blob.size
         }
         return if (pair.projector == null) InstallOutcome.Stored(TEXT_ONLY_WARNING) else InstallOutcome.Stored("")
     }
 
-    private fun fetchPinned(file: CatalogArtifact, index: Int, count: Int, onProgress: (TransferTick) -> Unit): String? {
+    private fun fetchPinned(
+        file: CatalogArtifact,
+        index: Int,
+        count: Int,
+        priorBytes: Long,
+        bundleTotal: Long,
+        onProgress: (TransferTick) -> Unit,
+    ): String? {
         return fetch(
             url = file.resolveUrl,
             kind = file.kind,
@@ -137,6 +169,8 @@ class ModelDownloadRepository(
             pinned = file.sha256,
             index = index,
             count = count,
+            priorBytes = priorBytes,
+            bundleTotal = bundleTotal,
             onProgress = onProgress,
         )
     }
@@ -148,12 +182,25 @@ class ModelDownloadRepository(
         kind: ModelKind,
         index: Int,
         count: Int,
+        priorBytes: Long,
+        bundleTotal: Long,
         onProgress: (TransferTick) -> Unit,
     ): String? {
         val name = blob.path.substringAfterLast('/')
         val oid = DownloadVerifier.normalizeEtag(blob.lfsOid)
         if (oid.isEmpty()) return "That file has no content hash yet."
-        return fetch(DefaultModelCatalog.resolveUrl(repoId, revision, name), kind, name, blob.size, oid, index, count, onProgress)
+        return fetch(
+            DefaultModelCatalog.resolveUrl(repoId, revision, name),
+            kind,
+            name,
+            blob.size,
+            oid,
+            index,
+            count,
+            priorBytes,
+            bundleTotal,
+            onProgress,
+        )
     }
 
     private fun fetch(
@@ -164,43 +211,117 @@ class ModelDownloadRepository(
         pinned: String,
         index: Int,
         count: Int,
+        priorBytes: Long,
+        bundleTotal: Long,
         onProgress: (TransferTick) -> Unit,
     ): String? {
         val partial = models.downloadPartFile(kind)
+        var attempt = 0
+        while (true) {
+            val outcome = downloadOnce(
+                url = url,
+                kind = kind,
+                label = label,
+                expectedBytes = expectedBytes,
+                pinned = pinned,
+                index = index,
+                count = count,
+                priorBytes = priorBytes,
+                bundleTotal = bundleTotal,
+                allowResume = attempt == 0,
+                onProgress = onProgress,
+            )
+            when (outcome) {
+                is FetchOutcome.Stored -> return null
+                is FetchOutcome.Fatal -> return outcome.message
+                is FetchOutcome.Integrity -> {
+                    partial.delete()
+                    if (DownloadResume.shouldCleanRetry(attempt, integrityFailed = true)) {
+                        attempt += 1
+                        continue
+                    }
+                    return outcome.message
+                }
+            }
+        }
+    }
+
+    private fun downloadOnce(
+        url: String,
+        kind: ModelKind,
+        label: String,
+        expectedBytes: Long,
+        pinned: String,
+        index: Int,
+        count: Int,
+        priorBytes: Long,
+        bundleTotal: Long,
+        allowResume: Boolean,
+        onProgress: (TransferTick) -> Unit,
+    ): FetchOutcome {
+        val partial = models.downloadPartFile(kind)
         return try {
-            val downloaded = http.download(url, partial, expectedBytes, { stopped() }) { read ->
-                onProgress(TransferTick(label, index, count, read, expectedBytes))
-            }
-            if (expectedBytes > 0L && downloaded.bytes != expectedBytes) {
+            if (!allowResume) partial.delete()
+            val downloaded = http.download(url, partial, expectedBytes, { stopped() }, { read ->
+                onProgress(
+                    TransferTick(
+                        label,
+                        index,
+                        count,
+                        read,
+                        expectedBytes,
+                        BundleProgress.completed(priorBytes, read, expectedBytes),
+                        bundleTotal,
+                    ),
+                )
+            }, allowResume = allowResume)
+            val verified = DownloadIntegrity.verify(
+                pinnedSha256 = pinned,
+                expectedBytes = expectedBytes,
+                fileName = label,
+                download = FinishedDownload(
+                    status = downloaded.status,
+                    sha256 = downloaded.sha256,
+                    bytes = downloaded.bytes,
+                    xLinkedEtag = downloaded.linkedEtag,
+                    etag = downloaded.cdnEtag,
+                ),
+            )
+            if (verified is HashDecision.Mismatch) {
                 partial.delete()
-                return "The file size does not match."
-            }
-            val etag = DownloadVerifier.normalizeEtag(downloaded.linkedEtag)
-            if (etag.isNotEmpty() && !etag.equals(pinned, ignoreCase = true)) {
-                partial.delete()
-                return "The download checksum did not match."
-            }
-            if (DownloadVerifier.decide(pinned, downloaded.linkedEtag, downloaded.sha256) is HashDecision.Mismatch) {
-                partial.delete()
-                return "SHA-256 does not match the file."
+                return FetchOutcome.Integrity(verified.reason)
             }
             when (val stored = models.commit(kind, partial, pinned)) {
                 is ImportResult.Failed -> {
                     partial.delete()
-                    stored.message
+                    if (stored.message.contains("SHA-256") || stored.message.contains("checksum", ignoreCase = true)) {
+                        FetchOutcome.Integrity(DownloadVerifier.checksumMessage(label))
+                    } else {
+                        FetchOutcome.Fatal(stored.message)
+                    }
                 }
                 is ImportResult.Stored -> {
-                    onProgress(TransferTick(label, index, count, stored.bytes, expectedBytes.coerceAtLeast(stored.bytes)))
-                    null
+                    onProgress(
+                        TransferTick(
+                            label,
+                            index,
+                            count,
+                            stored.bytes,
+                            expectedBytes.coerceAtLeast(stored.bytes),
+                            BundleProgress.completed(priorBytes, stored.bytes, expectedBytes.coerceAtLeast(stored.bytes)),
+                            bundleTotal,
+                        ),
+                    )
+                    FetchOutcome.Stored
                 }
             }
         } catch (error: Exception) {
             if (cancel.get()) {
                 partial.delete()
                 models.sweepDownloadParts()
-                "Download cancelled."
+                FetchOutcome.Fatal("Download cancelled.")
             } else {
-                "Download paused. Tap install to resume."
+                FetchOutcome.Fatal("Download paused. Tap install to resume.")
             }
         }
     }
@@ -210,6 +331,12 @@ class ModelDownloadRepository(
     }
 
     private fun endpoint(pathAndQuery: String): String = DefaultModelCatalog.HUGGING_FACE_HOST + pathAndQuery
+}
+
+private sealed class FetchOutcome {
+    data object Stored : FetchOutcome()
+    data class Integrity(val message: String) : FetchOutcome()
+    data class Fatal(val message: String) : FetchOutcome()
 }
 
 /** Result of an alternative-model download. [warning] is empty when a projector was stored too. */

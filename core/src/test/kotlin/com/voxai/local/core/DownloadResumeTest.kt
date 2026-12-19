@@ -64,9 +64,32 @@ class DownloadResumeTest {
         val part = storage.downloadPartFile(ModelKind.FLUID_TOKENS)
         part.parentFile?.mkdirs()
         part.writeBytes(ByteArray(40) { 1 })
+        val append = DownloadResume.preparePart(part, ResumeDecision.RESTART)
+        assertFalse(append)
+        assertEquals(0L, part.length())
         part.writeBytes(ByteArray(64) { 2 })
         assertEquals(64L, part.length())
         assertTrue(part.readBytes().all { it == 2.toByte() })
+        assertFalse(part.readBytes().any { it == 1.toByte() })
+    }
+
+    @Test
+    fun okAfterRangeTruncatesPartAndWritesFromByteZero() {
+        val leftover = ByteArray(40) { 7 }
+        val whole = ByteArray(64) { 3 }
+        val part = storage.downloadPartFile(ModelKind.SICO_GGUF)
+        part.parentFile?.mkdirs()
+        part.writeBytes(leftover)
+        assertEquals(
+            ResumeDecision.RESTART,
+            DownloadResume.decide(200, leftover.size.toLong(), whole.size.toLong(), null, part.length()),
+        )
+        val append = DownloadResume.preparePart(part, ResumeDecision.WRITE_FROM_ZERO)
+        assertFalse(append)
+        assertEquals(0L, part.length())
+        part.writeBytes(whole)
+        assertArrayEquals(whole, part.readBytes())
+        assertEquals(whole.size.toLong(), part.length())
     }
 
     @Test
