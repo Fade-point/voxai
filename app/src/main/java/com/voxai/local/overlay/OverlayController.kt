@@ -37,6 +37,7 @@ import com.voxai.local.core.overlay.OverlayPlacement
 import com.voxai.local.core.overlay.OverlaySyncAction
 import com.voxai.local.core.overlay.OverlayWindowKind
 import com.voxai.local.core.overlay.OverlayTouch
+import com.voxai.local.core.overlay.OverlayPillChrome
 import com.voxai.local.core.overlay.OverlayWindows
 import com.voxai.local.core.overlay.PillListenButton
 import com.voxai.local.core.overlay.PillListenStyle
@@ -774,12 +775,31 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         minimumWidth = if (show) dp(280) else dp(72)
         minimumHeight = if (show) dp(64) else dp(56)
         waveform.layoutParams = LayoutParams(if (show) dp(44) else dp(52), if (show) dp(36) else dp(40))
+        waveform.alpha = OverlayPillChrome.WAVEFORM_ALPHA
+        applyPillChrome()
         requestLayout()
+    }
+
+    private fun applyPillChrome() {
+        background = pillBackground(expand.expanded)
+        alpha = 1f
+    }
+
+    private fun pillBackground(expanded: Boolean): GradientDrawable {
+        val fill = OverlayPillChrome.withAlpha(palette.pill, OverlayPillChrome.fillAlpha(expanded))
+        return GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(32).toFloat()
+            val strokeAlpha = OverlayPillChrome.strokeAlpha(expanded)
+            if (strokeAlpha > 0f) {
+                setStroke(dp(1).coerceAtLeast(1), OverlayPillChrome.withAlpha(palette.outline, strokeAlpha))
+            }
+        }
     }
 
     fun applyPalette(next: VoxPalette) {
         palette = next
-        background = rounded(next.pill, 32)
+        applyPillChrome()
         transcript.setTextColor(next.onPill)
         meta.setTextColor(next.pillMuted)
         answer.setTextColor(next.onAnswer)
@@ -792,6 +812,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         waveform.idleColor = next.waveIdle
         waveform.activeColor = next.waveActive
         waveform.activeAltColor = next.waveActiveAlt
+        waveform.alpha = OverlayPillChrome.WAVEFORM_ALPHA
         waveform.invalidate()
     }
 
