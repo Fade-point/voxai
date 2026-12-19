@@ -42,6 +42,8 @@ class SpeechController(
         fun fluidFiles(): FluidFiles?
         /** Short status when Fluid was requested and could not start. */
         fun onEngineNotice(text: String)
+        /** Live microphone level in 0..1 for the overlay waveform. */
+        fun onMicLevel(level: Float) = Unit
     }
 
     private val appContext = context.applicationContext
@@ -171,7 +173,9 @@ class SpeechController(
 
     override fun onBeginningOfSpeech() = Unit
 
-    override fun onRmsChanged(rmsdB: Float) = Unit
+    override fun onRmsChanged(rmsdB: Float) {
+        listener.onMicLevel(com.voxai.local.core.overlay.MicLevel.fromRmsDb(rmsdB))
+    }
 
     override fun onBufferReceived(buffer: ByteArray?) = Unit
 

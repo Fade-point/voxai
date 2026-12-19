@@ -55,4 +55,5 @@ data class VoxUiState(
     val notificationsGranted: Boolean = false,
     val importing: Boolean = false,
     val modelsRevision: Int = 0,
+    val micLevel: Float = 0f,
 )

@@ -130,14 +130,27 @@ object OverlayPlacement {
 
     fun minimumHeight(display: OverlayDisplay): Int = dp(display, 64).coerceAtLeast(1)
 
-    fun size(display: OverlayDisplay, measuredWidth: Int, measuredHeight: Int): Pair<Int, Int> {
+    fun collapsedWidth(display: OverlayDisplay): Int = dp(display, 72).coerceAtLeast(1)
+
+    fun collapsedHeight(display: OverlayDisplay): Int = dp(display, 56).coerceAtLeast(1)
+
+    fun size(
+        display: OverlayDisplay,
+        measuredWidth: Int,
+        measuredHeight: Int,
+        collapsed: Boolean = false,
+    ): Pair<Int, Int> {
         val frame = frame(display)
         val frameWidth = (frame.right - frame.left).coerceAtLeast(1)
         val frameHeight = (frame.bottom - frame.top).coerceAtLeast(1)
-        val minW = minimumWidth(display).coerceAtMost(frameWidth)
-        val minH = minimumHeight(display).coerceAtMost(frameHeight)
+        val minW = (if (collapsed) collapsedWidth(display) else minimumWidth(display)).coerceAtMost(frameWidth)
+        val minH = (if (collapsed) collapsedHeight(display) else minimumHeight(display)).coerceAtMost(frameHeight)
         val maxW = (display.widthPx * 0.92f).toInt().coerceIn(minW, frameWidth)
-        val width = if (measuredWidth <= 0) minW else measuredWidth.coerceIn(minW, maxW)
+        val width = if (measuredWidth <= 0) {
+            minW
+        } else {
+            measuredWidth.coerceIn(1, maxW)
+        }
         val height = if (measuredHeight <= 0) {
             minH
         } else {
@@ -147,8 +160,13 @@ object OverlayPlacement {
     }
 
     /** Top-center, just under the taller of the status bar and the cutout. */
-    fun center(display: OverlayDisplay, measuredWidth: Int, measuredHeight: Int): PillLayout {
-        val (width, height) = size(display, measuredWidth, measuredHeight)
+    fun center(
+        display: OverlayDisplay,
+        measuredWidth: Int,
+        measuredHeight: Int,
+        collapsed: Boolean = false,
+    ): PillLayout {
+        val (width, height) = size(display, measuredWidth, measuredHeight, collapsed)
         val frame = frame(display)
         val x = frame.left + ((frame.right - frame.left - width) / 2).coerceAtLeast(0)
         val y = frame.top + dp(display, 8)
@@ -156,8 +174,15 @@ object OverlayPlacement {
     }
 
     /** Drag position, still inside the same visible frame. */
-    fun drag(display: OverlayDisplay, width: Int, height: Int, x: Int, y: Int): PillLayout {
-        val (safeWidth, safeHeight) = size(display, width, height)
+    fun drag(
+        display: OverlayDisplay,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int,
+        collapsed: Boolean = false,
+    ): PillLayout {
+        val (safeWidth, safeHeight) = size(display, width, height, collapsed)
         return clamp(display, safeWidth, safeHeight, x, y)
     }
 

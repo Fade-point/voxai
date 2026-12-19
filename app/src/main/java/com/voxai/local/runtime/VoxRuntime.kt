@@ -364,6 +364,7 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
                 confirming = false,
                 confirmBanner = "",
                 confirmFraction = 0f,
+                micLevel = 0f,
                 status = "Stopped",
             )
         }
@@ -692,6 +693,13 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
     /** Surface a Fluid startup failure on the status line. */
     override fun onEngineNotice(text: String) {
         state.update { it.copy(status = text) }
+    }
+
+    /** Drive the overlay waveform from live microphone amplitude. */
+    override fun onMicLevel(level: Float) {
+        if (!listenControl.mayCapture()) return
+        val smoothed = com.voxai.local.core.overlay.MicLevel.smooth(state.value.micLevel, level)
+        state.update { it.copy(micLevel = smoothed) }
     }
 
     /**

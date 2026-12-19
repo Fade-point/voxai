@@ -25,6 +25,7 @@ Reliability and action-safety pass. `versionCode=8`.
 - On API 34+, screenshots use `takeScreenshotOfWindow` for the active app window. Full-display capture hides the pill only as a fallback.
 - A listening session stops after 10 minutes.
 - Onboarding and Permissions show a local-only privacy notice before Accessibility Settings.
+- The overlay opens as a compact voice-reactive waveform. A tap expands the full pill; a second tap collapses it. A drag does not toggle.
 
 ### Changed
 
