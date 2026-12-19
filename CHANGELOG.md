@@ -28,6 +28,7 @@ Refreshed first-run setup and basic tutorial, a re-openable tutorial, a clean to
 - Fluid Speech Pro now loads with feature dim 128 and 4 threads, off the main thread. Capture failures always release `AudioRecord`, report `fluid.load` / `fluid.vad` / `fluid.decode`, and fall back to Android speech. Decode runs on a dedicated worker so the mic pump does not stall.
 - Session start publishes **Listening** before capture starts, so a Fluid load or fallback notice is not overwritten.
 - Vision GPU context or mmproj failure reloads on CPU. Diagnostics shows the granular `vox-error:load:*` code and the last native error line.
+- Fluid model load, decode, probe, and release are serialized. Native sherpa handles are not freed while `ensure()` or `decode()` is running. Stop and reload no longer join those threads on the main thread, and stale Fluid callbacks after pause or fallback are dropped.
 
 ### Changed
 

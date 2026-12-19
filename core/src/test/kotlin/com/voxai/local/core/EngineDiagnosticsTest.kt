@@ -8,6 +8,7 @@ import com.voxai.local.core.voice.EngineSelfTest
 import com.voxai.local.core.voice.FluidAsrConfig
 import com.voxai.local.core.voice.FluidFailureStage
 import com.voxai.local.core.voice.FluidListenPhase
+import com.voxai.local.core.voice.FluidModelLifecycle
 import com.voxai.local.core.voice.FluidPumpCleanup
 import com.voxai.local.core.voice.SelfTestCheck
 import com.voxai.local.core.voice.SessionListenStart
@@ -193,5 +194,37 @@ class EngineDiagnosticsTest {
         assertTrue(decode.startsWith("fluid.decode"))
         assertTrue(SttFallback.notice(load).contains("Android speech recognition"))
         assertEquals("fluid.decode · decode returned empty text", FluidFailureStage.emptyDecodeNotice())
+    }
+
+    @Test
+    fun modelReleaseWaitsForLoadAndDecodeAndStaleCallbacksAreDropped() {
+        val life = FluidModelLifecycle()
+        val loadGen = life.beginStart()
+        life.beginEnsure()
+        assertTrue(life.loading)
+        assertFalse(life.canReleaseModels())
+
+        val paused = life.pause()
+        assertFalse(life.loadLive(loadGen))
+        assertFalse(life.callbackLive(loadGen))
+        assertFalse(life.canReleaseModels())
+
+        life.endEnsure(loadGen)
+        assertFalse(life.loading)
+        assertTrue(life.canReleaseModels())
+
+        val next = life.beginStart()
+        life.beginEnsure()
+        life.endEnsure(next)
+        assertTrue(life.beginDecode())
+        assertFalse(life.canReleaseModels())
+        assertTrue(life.callbackLive(next))
+
+        life.requestRelease()
+        assertFalse(life.callbackLive(next))
+        assertFalse(life.canReleaseModels())
+        life.endDecode()
+        assertTrue(life.canReleaseModels())
+        assertTrue(paused != next)
     }
 }
