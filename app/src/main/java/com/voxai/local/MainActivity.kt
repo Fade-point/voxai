@@ -117,6 +117,10 @@ class MainActivity : ComponentActivity() {
                 },
                 onShowOverlay = { runtime.showOverlay() },
                 onHideOverlay = { runtime.hideOverlay() },
+                onInstallFluid = {
+                    tabName = VoxTab.MODELS.name
+                    runtime.installRecommended()
+                },
             )
             VoxTheme(mode = themeMode, systemDark = systemDark) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -148,6 +152,7 @@ class MainActivity : ComponentActivity() {
                             when (tab) {
                                 VoxTab.HOME -> VoxHome(
                                     state = state,
+                                    setup = setup,
                                     posture = posture,
                                     actions = actions,
                                     themeMode = themeMode,

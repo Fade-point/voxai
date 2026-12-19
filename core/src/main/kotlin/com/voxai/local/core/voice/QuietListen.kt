@@ -13,7 +13,9 @@ object QuietListen {
     const val POSSIBLY_COMPLETE_SILENCE_MS = 1_800
     const val MINIMUM_LENGTH_MS = 1_200
     const val RESTART_DELAY_MS = 450
-    const val EARCON_RESTORE_MS = 800L
+    const val EARCON_RESTORE_MS = EarconTiming.WATCHDOG_MS
+    const val EARCON_READY_HOLD_MS = EarconTiming.READY_HOLD_MS
+    const val EARCON_END_HOLD_MS = EarconTiming.END_HOLD_MS
 
     val silencedStreams: List<String> = listOf("music", "system", "notification")
     val untouchedStreams: List<String> = listOf("alarm", "ring", "voice_call")

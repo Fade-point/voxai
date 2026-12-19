@@ -113,8 +113,14 @@ class ModelRepository(private val context: Context) {
     /** Destination file for [kind], whether or not it exists yet. */
     fun slotFile(kind: ModelKind): File = storage.slotFile(kind)
 
-    /** In-progress download beside [slotFile]. [sweepPartials] deletes these. */
+    /** In-progress import beside [slotFile]. [sweepPartials] deletes these. */
     fun partialFile(kind: ModelKind): File = storage.partialFile(kind)
+
+    /** Resumable download beside [slotFile]. Left in place across process death. */
+    fun downloadPartFile(kind: ModelKind): File = storage.downloadPartFile(kind)
+
+    /** Delete `.part` files after Cancel or a checksum failure. */
+    fun sweepDownloadParts() = storage.sweepDownloadParts()
 
     /** Bytes free on the volume that holds the model directory. */
     fun availableBytes(): Long {

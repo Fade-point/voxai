@@ -10,6 +10,27 @@ separate monotonic integer stored in `version.properties`.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-19
+
+Overlay Start/Stop, quieter Android speech, and resumable background model downloads. `versionCode=6`.
+
+### Fixed
+
+- The overlay pill shows **Start** while idle and **Stop** while listening. Start uses the same microphone check as the home button and the Quick Settings tile. Stop still releases `AudioRecord`, `SpeechRecognizer`, and the microphone foreground service, then redraws the pill as idle.
+- Pill Start/Stop and Close keep a Material ripple, stay tappable, and do not fire a click when the finger lifts outside the button.
+- Android `SpeechRecognizer` no longer restores earcon volumes as soon as `startListening()` returns. The dip stays until `onReadyForSpeech` plus 200 ms, with a watchdog, immediate restore on error or Stop, and a short dip around the end cue. On API 33+ the fallback path first feeds an app-owned `AudioRecord` pipe through `EXTRA_AUDIO_SOURCE`, and prefers the on-device recognizer when it is available.
+- Model downloads run in a `dataSync` foreground service, so a phone call, app switch, screen lock, or fold does not cancel the transfer. A `.part` file resumes with HTTP `Range`. Transient failures keep the partial file. Cancel and a SHA-256 mismatch delete it.
+- Rejecting `EXTRA_AUDIO_SOURCE` before ready now falls back to the `EarconGuard` path. A dataSync foreground timeout pauses the download and keeps `.part` files. Stopping the recognizer mic closes the pipe before joining the pump thread.
+
+### Added
+
+- Home card, when Fluid Speech Pro is not installed: "Install Fluid Speech Pro for 100% local, zero-beep voice recognition", which opens Local Models and starts the one-tap install.
+- Download notification with file progress, megabytes, and Cancel.
+
+### Security
+
+- `FOREGROUND_SERVICE_DATA_SYNC` is on the permission allowlist. Range requests stay inside `com.voxai.local.net` and still re-validate every redirect.
+
 ## [1.2.1] - 2026-12-19
 
 Overlay stability, a reliable Stop, a Close button, quiet listening, and a top-corner hamburger menu. `versionCode=5`.
@@ -106,7 +127,8 @@ Initial Galaxy Z Fold 8 local voice-control preview. `versionCode=1`.
 - Arm64 sideload signing and the `verifyNoForbiddenPermissions` network-permission gate.
 - Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) and `TextToSpeech`.
 
-[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Fade-point/voxai/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/Fade-point/voxai/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Fade-point/voxai/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Fade-point/voxai/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Fade-point/voxai/compare/v1.1.0...v1.1.1

@@ -9,8 +9,10 @@ import com.voxai.local.core.voice.VolumeSnapshot
 /**
  * Briefly dips the streams that play the SpeechRecognizer start/stop beep.
  *
- * Volumes are snapshotted first and restored on ready, error, stop, or timeout.
- * Alarm, ring, and voice-call streams are left alone. No UI is shown.
+ * Google and Samsung One UI route that earcon through music, and some builds
+ * still use system or notification. Volumes are snapshotted first and restored
+ * on the [com.voxai.local.core.voice.EarconSession] schedule. Alarm, ring, and
+ * voice-call streams are left alone. No UI is shown.
  */
 class EarconGuard(context: Context) {
     private val audio = context.applicationContext.getSystemService(AudioManager::class.java)

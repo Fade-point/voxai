@@ -58,6 +58,7 @@ import com.voxai.local.net.ModelDownloadRepository
 import com.voxai.local.net.NetworkStatus
 import com.voxai.local.overlay.DrawOverlayPresenter
 import com.voxai.local.overlay.OverlayHost
+import com.voxai.local.service.ModelDownloadService
 import com.voxai.local.service.VoxSessionService
 import com.voxai.local.ui.ModelSetupUi
 import com.voxai.local.ui.VoxUiState
@@ -383,24 +384,37 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
         SafeLog.code("trim.memory")
     }
 
-    /** One-tap install of the pinned Galaxy Z Fold 8 bundle. */
+    /** One-tap install of the pinned Galaxy Z Fold 8 bundle. Runs in [ModelDownloadService]. */
     fun installRecommended() {
         if (setup.value.busy) return
-        scope.launch {
-            val online = withContext(Dispatchers.IO) { network.online() }
-            val metered = withContext(Dispatchers.IO) { network.metered() }
-            setup.update { it.copy(busy = true, offline = !online, metered = metered, error = "", warning = "", label = "Checking storage…", fraction = 0f) }
-            val error = withContext(Dispatchers.IO) {
-                downloads.installRecommended { tick ->
-                    val fraction = if (tick.fileCount == 0) 0f else {
-                        val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
-                        ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
-                    }
-                    setup.update { it.copy(fraction = fraction, label = "${tick.fileIndex + 1} of ${tick.fileCount} · ${tick.label}") }
-                }
+        setup.update { it.copy(busy = true, error = "", warning = "", label = "Starting download…", fraction = 0f) }
+        startDownloadService(ModelDownloadService.ACTION_RECOMMENDED, null)
+    }
+
+    /** Blocking recommended-bundle download. Called from the download service thread. */
+    fun runRecommendedDownload() {
+        val online = network.online()
+        val metered = network.metered()
+        setup.update { it.copy(busy = true, offline = !online, metered = metered, error = "", warning = "", label = "Checking storage…", fraction = 0f) }
+        val error = downloads.installRecommended { tick ->
+            val fraction = if (tick.fileCount == 0) 0f else {
+                val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
+                ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
             }
-            finishSetup(error, "")
+            val meg = megabytes(tick.bytesRead, tick.bytesTotal)
+            setup.update {
+                it.copy(
+                    fraction = fraction,
+                    label = "${tick.fileIndex + 1} of ${tick.fileCount} · ${tick.label} · $meg",
+                )
+            }
         }
+        finishSetup(error, "")
+    }
+
+    /** Foreground service could not start. Leave the `.part` files for a later tap. */
+    fun failDownloadStart() {
+        setup.update { it.copy(busy = false, error = "Could not start the download service.", label = "") }
     }
 
     /** Search compatible GGUF repos. Runs only from the search button. */
@@ -433,30 +447,64 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             setup.update { it.copy(error = GATED_MESSAGE) }
             return
         }
-        scope.launch {
-            setup.update { it.copy(busy = true, error = "", warning = "", label = "Downloading…", fraction = 0f) }
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    downloads.installAlternative(repoId) { tick ->
-                        val fraction = if (tick.fileCount == 0) 0f else {
-                            val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
-                            ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
-                        }
-                        setup.update { it.copy(fraction = fraction, label = tick.label) }
-                    }
+        setup.update { it.copy(busy = true, error = "", warning = "", label = "Downloading…", fraction = 0f) }
+        startDownloadService(ModelDownloadService.ACTION_ALTERNATIVE, repoId)
+    }
+
+    /** Blocking alternative-model download. Called from the download service thread. */
+    fun runAlternativeDownload(repoId: String) {
+        setup.update { it.copy(busy = true, error = "", warning = "", label = "Downloading…", fraction = 0f) }
+        val outcome = runCatching {
+            downloads.installAlternative(repoId) { tick ->
+                val fraction = if (tick.fileCount == 0) 0f else {
+                    val filePart = if (tick.bytesTotal > 0) tick.bytesRead.toFloat() / tick.bytesTotal.toFloat() else 0f
+                    ((tick.fileIndex + filePart) / tick.fileCount).coerceIn(0f, 1f)
                 }
+                setup.update { it.copy(fraction = fraction, label = "${tick.label} · ${megabytes(tick.bytesRead, tick.bytesTotal)}") }
             }
-            when (val value = outcome.getOrNull()) {
-                is InstallOutcome.Stored -> finishSetup(null, value.warning)
-                is InstallOutcome.Failed -> finishSetup(value.message, "")
-                null -> finishSetup("Download failed.", "")
-            }
+        }
+        when (val value = outcome.getOrNull()) {
+            is InstallOutcome.Stored -> finishSetup(null, value.warning)
+            is InstallOutcome.Failed -> finishSetup(value.message, "")
+            null -> finishSetup("Download failed.", "")
         }
     }
 
-    /** Stop the download thread and delete partial files. */
+    /** Stop the download thread. Cancel deletes `.part` files. */
     fun cancelSetup() {
         downloads.cancel()
+    }
+
+    /** Stop the transfer for an FGS timeout. `.part` files stay for Range resume. */
+    fun pauseDownload() {
+        downloads.pause()
+        setup.update {
+            it.copy(
+                busy = false,
+                error = "Download paused. Tap install to resume.",
+                label = "",
+            )
+        }
+    }
+
+    private fun startDownloadService(action: String, repoId: String?) {
+        val intent = Intent(app, ModelDownloadService::class.java).setAction(action)
+        if (!repoId.isNullOrBlank()) intent.putExtra(ModelDownloadService.EXTRA_REPO, repoId)
+        try {
+            ContextCompat.startForegroundService(app, intent)
+        } catch (_: RuntimeException) {
+            failDownloadStart()
+        }
+    }
+
+    private fun megabytes(read: Long, total: Long): String {
+        val readMb = read / (1024.0 * 1024.0)
+        val totalMb = if (total > 0L) total / (1024.0 * 1024.0) else 0.0
+        return if (totalMb > 0.0) {
+            String.format(java.util.Locale.US, "%.1f of %.1f MB", readMb, totalMb)
+        } else {
+            String.format(java.util.Locale.US, "%.1f MB", readMb)
+        }
     }
 
     /** Import one or more picker files, including a zip of model files. */
@@ -1227,12 +1275,17 @@ class VoxRuntime(private val app: Context) : SpeechController.Listener {
             app,
             scope,
             state,
+            onStart = { startListening() },
             onStop = { stopListening() },
             onClose = { closeOverlay() },
         ).also { drawOverlay = it }
     }
 
     private fun finishSetup(error: String?, warning: String) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            scope.launch { finishSetup(error, warning) }
+            return
+        }
         val snap = models.snapshot()
         val nativeStatus = nativeRuntime.prepare(plan)
         publishHardware(nativeStatus, snap)

@@ -22,6 +22,7 @@ class DrawOverlayPresenter(
     context: Context,
     private val scope: CoroutineScope,
     private val states: StateFlow<VoxUiState>,
+    private val onStart: () -> Unit,
     private val onStop: () -> Unit,
     private val onClose: () -> Unit,
 ) {
@@ -44,6 +45,7 @@ class DrawOverlayPresenter(
         if (existing == null || !existing.isAttached()) {
             existing?.release()
             val created = OverlayController(windowContext, OverlayWindowKind.APPLICATION)
+            created.onStart = onStart
             created.onStop = onStop
             created.onClose = onClose
             controller = created

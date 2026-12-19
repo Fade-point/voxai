@@ -34,7 +34,10 @@ import com.voxai.local.core.overlay.OverlayFlag
 import com.voxai.local.core.overlay.OverlayPlacement
 import com.voxai.local.core.overlay.OverlaySyncAction
 import com.voxai.local.core.overlay.OverlayWindowKind
+import com.voxai.local.core.overlay.OverlayTouch
 import com.voxai.local.core.overlay.OverlayWindows
+import com.voxai.local.core.overlay.PillListenButton
+import com.voxai.local.core.overlay.PillListenStyle
 import com.voxai.local.core.theme.FeedbackMarks
 import com.voxai.local.core.theme.VoxPalette
 import com.voxai.local.core.theme.VoxPalettes
@@ -96,7 +99,9 @@ class OverlayController(
             if (attached && displayId == Display.DEFAULT_DISPLAY) syncToDisplay()
         }
     }
-    /** Invoked by the pill Stop button. The service wires this to the runtime. */
+    /** Invoked by the pill Start button while idle. The service wires this to the runtime. */
+    var onStart: (() -> Unit)? = null
+    /** Invoked by the pill Stop button while listening. The service wires this to the runtime. */
     var onStop: (() -> Unit)? = null
     /** Invoked by the pill Close button. Stops listening and dismisses the overlay. */
     var onClose: (() -> Unit)? = null
@@ -118,6 +123,7 @@ class OverlayController(
     fun attachNow(): Boolean {
         if (attached) return true
         if (!listenersReady) {
+            pill.onStart = { onStart?.invoke() }
             pill.onStop = { onStop?.invoke() }
             pill.onClose = { onClose?.invoke() }
             pill.dragHandle.setOnTouchListener { _, event -> drag(event) }
@@ -529,10 +535,12 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
     private val answer = TextView(context)
     val dragHandle: LinearLayout
+    var onStart: (() -> Unit)? = null
     var onStop: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
     private var seenFlash = 0
     private var palette: VoxPalette = VoxPalettes.dark
+    private var listening = false
     private lateinit var stopButton: TextView
     private lateinit var closeButton: TextView
 
@@ -571,21 +579,20 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         dragHandle.addView(meta)
         dragHandle.addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, dp(8)).apply { topMargin = dp(6) })
         stopButton = TextView(context).apply {
-            text = "Stop"
+            text = PillListenButton.START_LABEL
             textSize = 13f
             gravity = Gravity.CENTER
             minWidth = dp(64)
             minHeight = dp(48)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            contentDescription = "Stop VoxAI"
+            contentDescription = PillListenButton.START_DESCRIPTION
             isClickable = true
             isFocusable = false
             isFocusableInTouchMode = false
-            setOnClickListener { onStop?.invoke() }
-            setOnTouchListener { view, event ->
-                if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
-                true
+            setOnClickListener {
+                if (listening) onStop?.invoke() else onStart?.invoke()
             }
+            bindButtonTouch()
         }
         closeButton = TextView(context).apply {
             text = "✕"
@@ -599,10 +606,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
             isFocusable = false
             isFocusableInTouchMode = false
             setOnClickListener { onClose?.invoke() }
-            setOnTouchListener { view, event ->
-                if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
-                true
-            }
+            bindButtonTouch()
         }
         row.addView(waveform)
         row.addView(dragHandle)
@@ -634,8 +638,7 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
         meta.setTextColor(next.pillMuted)
         answer.setTextColor(next.onAnswer)
         answer.background = rounded(next.answer, 18)
-        stopButton.setTextColor(next.onStop)
-        stopButton.background = ripple(next.stop, next.onStop, 20)
+        applyListenChrome()
         closeButton.setTextColor(next.onPill)
         closeButton.background = ripple(next.answer, next.onPill, 20)
         progress.progressTintList = ColorStateList.valueOf(next.warning)
@@ -662,6 +665,8 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
     }
 
     fun render(state: VoxUiState) {
+        listening = state.listening
+        applyListenChrome()
         waveform.listening = state.listening && !state.confirming
         transcript.text = when {
             state.partial.isNotBlank() -> state.partial
@@ -704,6 +709,56 @@ private class PillView(context: android.content.Context) : LinearLayout(context)
             else -> incoming.coerceAtMost(max)
         }
         super.onMeasure(MeasureSpec.makeMeasureSpec(chosen, MeasureSpec.AT_MOST), heightMeasureSpec)
+    }
+
+    private fun applyListenChrome() {
+        val chrome = PillListenButton.chrome(listening)
+        stopButton.text = chrome.label
+        stopButton.contentDescription = chrome.contentDescription
+        if (chrome.style == PillListenStyle.STOP) {
+            stopButton.setTextColor(palette.onStop)
+            stopButton.background = ripple(palette.stop, palette.onStop, 20)
+        } else {
+            stopButton.setTextColor(palette.onPrimary)
+            stopButton.background = ripple(palette.primary, palette.onPrimary, 20)
+        }
+    }
+
+    /**
+     * Keep the tap on this button so the pill drag handler cannot steal it.
+     * Drive pressed state so [RippleDrawable] animates, and click only when
+     * the finger lifts inside the button.
+     */
+    private fun View.bindButtonTouch() {
+        var tracking = false
+        setOnTouchListener { view, event ->
+            val inside = event.x >= 0f && event.x < view.width && event.y >= 0f && event.y < view.height
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    tracking = true
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    view.isPressed = OverlayTouch.buttonPressed(inside = true, cancelled = false)
+                    view.drawableHotspotChanged(event.x, event.y)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (tracking) {
+                        view.isPressed = OverlayTouch.buttonPressed(inside, cancelled = false)
+                        if (inside) view.drawableHotspotChanged(event.x, event.y)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val click = tracking && OverlayTouch.buttonClickOnUp(inside, cancelled = false)
+                    tracking = false
+                    view.isPressed = false
+                    if (click) view.performClick()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    tracking = false
+                    view.isPressed = OverlayTouch.buttonPressed(inside = false, cancelled = true)
+                }
+            }
+            true
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

@@ -22,6 +22,9 @@ class QuietListenTest {
         assertFalse(QuietListen.maySilence("voice_call"))
         assertTrue(QuietListen.COMPLETE_SILENCE_MS >= 2_000)
         assertTrue(QuietListen.RESTART_DELAY_MS >= 400)
+        assertTrue(QuietListen.EARCON_READY_HOLD_MS >= 200)
+        assertTrue(QuietListen.EARCON_END_HOLD_MS >= 250)
+        assertTrue(QuietListen.EARCON_RESTORE_MS >= 2_000)
     }
 
     @Test

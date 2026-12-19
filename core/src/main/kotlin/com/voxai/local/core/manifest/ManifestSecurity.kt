@@ -4,7 +4,8 @@ package com.voxai.local.core.manifest
  * Exact permission allowlist for the release manifest.
  *
  * Microphone, overlay, and settings permissions stay. Model download may add
- * only [INTERNET] and [ACCESS_NETWORK_STATE]. Anything else is a violation.
+ * only [INTERNET] and [ACCESS_NETWORK_STATE]. A background download may add
+ * `FOREGROUND_SERVICE_DATA_SYNC`. Anything else is a violation.
  * Backup, cleartext, debuggable, and the network security config are required
  * to be the hardened values.
  */
@@ -18,6 +19,7 @@ object ManifestSecurity {
         "android.permission.RECORD_AUDIO",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.MODIFY_AUDIO_SETTINGS",

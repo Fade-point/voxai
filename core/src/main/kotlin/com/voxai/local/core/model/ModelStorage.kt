@@ -73,6 +73,26 @@ class ModelStorage(private val root: File) {
     }
 
     /**
+     * Resumable download file beside [slotFile].
+     * [sweepPartials] leaves these so a dropped transfer can send Range.
+     */
+    fun downloadPartFile(kind: ModelKind): File {
+        val dest = slotFile(kind)
+        return File(dest.parentFile, dest.name + DownloadResume.PART_SUFFIX)
+    }
+
+    /** Delete `.part` files after an explicit cancel or a hash failure. */
+    fun sweepDownloadParts() {
+        synchronized(ioLock) {
+            if (!root.exists()) return
+            root.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(DownloadResume.PART_SUFFIX) }
+                .toList()
+                .forEach { it.delete() }
+        }
+    }
+
+    /**
      * Copy [input] into the slot for [kind].
      * [expectedSha256] is optional. When set, it must be 64 hex characters and must match.
      * A null stream fails without creating a file. This does not close [input].
@@ -230,6 +250,21 @@ class ModelStorage(private val root: File) {
         val slot = slotFile(kind)
         if (sameFile(staged, slot)) return null
         if (sameFile(staged, partial)) return partial
+        val downloadPart = File(slot.parentFile, slot.name + DownloadResume.PART_SUFFIX)
+        if (sameFile(staged, downloadPart)) {
+            partial.parentFile?.mkdirs()
+            if (partial.exists() && !partial.delete()) return null
+            return try {
+                if (!staged.renameTo(partial)) {
+                    staged.copyTo(partial, overwrite = true)
+                    staged.delete()
+                }
+                partial
+            } catch (_: Exception) {
+                partial.delete()
+                null
+            }
+        }
         partial.parentFile?.mkdirs()
         if (partial.exists() && !partial.delete()) return null
         return try {

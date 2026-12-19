@@ -31,7 +31,8 @@ data class TransferTick(
  * User-started model downloads.
  *
  * Nothing here runs unless a screen calls it. Files land in the repository
- * only after the size and SHA-256 match. A cancel deletes the partial.
+ * only after the size and SHA-256 match. A cancel deletes the `.part` file.
+ * A transient drop leaves `.part` so the next tap can resume with Range.
  */
 class ModelDownloadRepository(
     context: Context,
@@ -40,19 +41,30 @@ class ModelDownloadRepository(
     private val http = HfHttpClient()
     private val network = NetworkStatus(context)
     private val cancel = AtomicBoolean(false)
+    private val pause = AtomicBoolean(false)
 
     fun cancel() {
         cancel.set(true)
     }
 
+    /** Stop the transfer and keep `.part` files so the next tap can resume. */
+    fun pause() {
+        pause.set(true)
+    }
+
+    private fun stopped(): Boolean = cancel.get() || pause.get()
+
     fun search(query: String): List<HfModelCard> {
-        val text = http.getText(endpoint("/api/models?${hfSearchQuery(query)}")) { cancel.get() }
+        cancel.set(false)
+        pause.set(false)
+        val text = http.getText(endpoint("/api/models?${hfSearchQuery(query)}")) { stopped() }
         return HfIndexParser.search(text)
     }
 
     /** Null when the bundle is stored. Otherwise a short message safe to show. */
     fun installRecommended(onProgress: (TransferTick) -> Unit): String? {
         cancel.set(false)
+        pause.set(false)
         val offline = offlineMessage()
         if (offline != null) return offline
         val files = DefaultModelCatalog.artifacts
@@ -64,8 +76,11 @@ class ModelDownloadRepository(
         }
         files.forEachIndexed { index, file ->
             if (cancel.get()) {
-                models.sweepPartials()
+                models.sweepDownloadParts()
                 return "Download cancelled."
+            }
+            if (pause.get()) {
+                return "Download paused. Tap install to resume."
             }
             if (models.matchesStored(file.kind, file.sha256, file.bytes)) {
                 onProgress(TransferTick(file.fileName, index, files.size, file.bytes, file.bytes))
@@ -83,10 +98,11 @@ class ModelDownloadRepository(
      */
     fun installAlternative(repoId: String, onProgress: (TransferTick) -> Unit): InstallOutcome {
         cancel.set(false)
+        pause.set(false)
         val offline = offlineMessage()
         if (offline != null) return InstallOutcome.Failed(offline)
         val tree = hfTreePath(repoId, "main") ?: return InstallOutcome.Failed("That repository name is not allowed.")
-        val blobs = HfIndexParser.tree(http.getText(endpoint(tree)) { cancel.get() })
+        val blobs = HfIndexParser.tree(http.getText(endpoint(tree)) { stopped() })
         val pair = GgufSelection.pair(blobs)
         val weights = pair.weights ?: return InstallOutcome.Failed("No compatible GGUF weights in that repository.")
         if (weights.path.contains('/')) return InstallOutcome.Failed("That weights file is not a single file name.")
@@ -99,6 +115,13 @@ class ModelDownloadRepository(
             return InstallOutcome.Failed("Not enough free space for that model.")
         }
         files.forEachIndexed { index, (blob, kind) ->
+            if (cancel.get()) {
+                models.sweepDownloadParts()
+                return InstallOutcome.Failed("Download cancelled.")
+            }
+            if (pause.get()) {
+                return InstallOutcome.Failed("Download paused. Tap install to resume.")
+            }
             val failure = fetchBlob(repoId, "main", blob, kind, index, files.size, onProgress)
             if (failure != null) return InstallOutcome.Failed(failure)
         }
@@ -143,9 +166,9 @@ class ModelDownloadRepository(
         count: Int,
         onProgress: (TransferTick) -> Unit,
     ): String? {
-        val partial = models.partialFile(kind)
+        val partial = models.downloadPartFile(kind)
         return try {
-            val downloaded = http.download(url, partial, { cancel.get() }) { read ->
+            val downloaded = http.download(url, partial, expectedBytes, { stopped() }) { read ->
                 onProgress(TransferTick(label, index, count, read, expectedBytes))
             }
             if (expectedBytes > 0L && downloaded.bytes != expectedBytes) {
@@ -162,19 +185,22 @@ class ModelDownloadRepository(
                 return "SHA-256 does not match the file."
             }
             when (val stored = models.commit(kind, partial, pinned)) {
-                is ImportResult.Failed -> stored.message
+                is ImportResult.Failed -> {
+                    partial.delete()
+                    stored.message
+                }
                 is ImportResult.Stored -> {
                     onProgress(TransferTick(label, index, count, stored.bytes, expectedBytes.coerceAtLeast(stored.bytes)))
                     null
                 }
             }
         } catch (error: Exception) {
-            partial.delete()
-            if (cancel.get() || error.message == "cancelled") {
-                models.sweepPartials()
+            if (cancel.get()) {
+                partial.delete()
+                models.sweepDownloadParts()
                 "Download cancelled."
             } else {
-                "Download failed."
+                "Download paused. Tap install to resume."
             }
         }
     }
