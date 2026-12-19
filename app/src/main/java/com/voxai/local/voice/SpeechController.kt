@@ -12,10 +12,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.voxai.local.core.voice.ActiveSttEngine
 import com.voxai.local.core.voice.EarconSession
 import com.voxai.local.core.voice.ListenSession
 import com.voxai.local.core.voice.QuietListen
 import com.voxai.local.core.voice.RecognizerAudioFallback
+import com.voxai.local.core.voice.SttFallback
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -44,6 +46,10 @@ class SpeechController(
         fun onEngineNotice(text: String)
         /** Live microphone level in 0..1 for the overlay waveform. */
         fun onMicLevel(level: Float) = Unit
+        /** Silero VAD speech flag while Fluid is capturing. */
+        fun onVadSpeech(speaking: Boolean) = Unit
+        /** Fluid started, then failed. Controller falls back to Android speech. */
+        fun onFluidFailed(reason: String) = Unit
     }
 
     private val appContext = context.applicationContext
@@ -70,6 +76,14 @@ class SpeechController(
     private var injectedAudio = false
     private var audioSourceRejected = false
     private var heardReady = false
+    private var fluidBlocked = false
+    var activeEngine: ActiveSttEngine = ActiveSttEngine.NONE
+        private set
+    val fluidError: String get() = fluid.lastError
+    val fluidReady: Boolean get() = fluid.modelsReady
+    val vadSpeech: Boolean get() = fluid.vadSpeech
+
+    fun probeFluid(files: FluidFiles): Boolean = fluid.probe(files)
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -102,6 +116,7 @@ class SpeechController(
     fun reloadCapture() {
         if (!gate.isLive(captureToken) || speaking) return
         fluid.release()
+        fluidBlocked = false
         stopRecognizer()
         startCapture()
     }
@@ -109,6 +124,7 @@ class SpeechController(
     /** Begin capture unless TTS is still speaking. */
     fun start() {
         captureToken = gate.start()
+        fluidBlocked = false
         if (!speaking) startCapture()
     }
 
@@ -130,6 +146,7 @@ class SpeechController(
         fluid.pause()
         destroyRecognizer()
         restoreEarconNow()
+        activeEngine = ActiveSttEngine.NONE
         tts?.stop()
     }
 
@@ -232,14 +249,25 @@ class SpeechController(
     private fun startCapture() {
         if (!gate.isLive(captureToken) || speaking) return
         val files = listener.fluidFiles()
-        if (files != null && fluid.start(files, listener)) {
+        if (files != null && !fluidBlocked && fluid.start(files, listener)) {
             stopRecognizer()
+            activeEngine = ActiveSttEngine.FLUID
             return
         }
         if (files != null) {
-            listener.onEngineNotice("Fluid Speech Pro could not start. Using Android speech recognition.")
+            val reason = fluid.lastError.ifBlank { "Fluid Speech Pro could not start" }
+            listener.onEngineNotice(SttFallback.notice(reason))
         }
         fluid.pause()
+        startRecognizer()
+    }
+
+    /** Fluid died after it had already taken the microphone. Fall back if the session is live. */
+    fun onFluidRuntimeFailure(reason: String) {
+        if (!gate.isLive(captureToken) || speaking) return
+        fluidBlocked = true
+        fluid.pause()
+        listener.onEngineNotice(SttFallback.notice(reason))
         startRecognizer()
     }
 
@@ -255,6 +283,7 @@ class SpeechController(
             }
         }
         heardReady = false
+        activeEngine = ActiveSttEngine.ANDROID
         val intent = recognizerIntent()
         injectedAudio = attachInjectedAudio(intent)
         try {

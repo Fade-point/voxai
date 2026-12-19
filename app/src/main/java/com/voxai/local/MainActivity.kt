@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
                     step = 0
                     tutorialReplay = true
                 },
+                onSelfTest = { runtime.runSelfTest() },
             )
             VoxTheme(mode = themeMode, systemDark = systemDark) {
                 if (showAccessibilityNotice) {

@@ -12,12 +12,19 @@ separate monotonic integer stored in `version.properties`.
 
 ## [1.3.1] - 2026-12-19
 
-Refreshed first-run setup and basic tutorial, a re-openable tutorial, and a clean top app bar. `versionCode=9`.
+Refreshed first-run setup and basic tutorial, a re-openable tutorial, a clean top app bar, Fluid STT fallback with Diagnostics self-test, and expanded-overlay auto-center. `versionCode=9`.
 
 ### Added
 
 - First-run Setup & Tutorial is four concise pages: 100% local privacy, Microphone + Accessibility + Overlay (with the pre-Accessibility privacy notice and the Allow restricted settings hint), one-tap Sico-GUI-4B + Fluid Speech Pro, and a basic how-to for Start / Stop, the compact waveform, expand/collapse, the hamburger menu, and built-in safety.
 - **View tutorial** is in the top-right hamburger menu and in Settings & Appearance, so the tutorial can be opened anytime without resetting onboarding.
+- Permissions / Diagnostics has an Engine Diagnostics / Self-Test card for Mic / VAD, STT, and Vision, plus **Run self-test**.
+
+### Fixed
+
+- After Fluid Speech Pro files are installed, a Fluid load or capture failure no longer leaves listening silent. The exact error is shown in Diagnostics and on the expanded overlay, and VoxAI falls back to Android speech recognition.
+- Fluid capture now reports AudioRecord, VAD, and sherpa-onnx failures instead of swallowing them. Model install reloads capture so a live session switches engines cleanly.
+- Expanding the compact waveform, including the five-second confirmation auto-expand, centers the full overlay horizontally and restores the compact position on collapse.
 
 ### Changed
 

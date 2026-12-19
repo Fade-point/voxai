@@ -113,6 +113,7 @@ data class HomeActions(
     val onHideOverlay: () -> Unit,
     val onInstallFluid: () -> Unit,
     val onViewTutorial: () -> Unit,
+    val onSelfTest: () -> Unit,
 )
 
 /** Destinations opened from the top-corner hamburger. */
@@ -1382,6 +1383,34 @@ fun VoxDiagnostics(
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurface,
             )
+            Spacer(Modifier.height(8.dp))
+            Text("Engine Diagnostics / Self-Test", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+            Spacer(Modifier.height(6.dp))
+            StatusLine(
+                "Mic / VAD",
+                buildString {
+                    append(if (state.micGranted) "Mic allowed" else "Mic needed")
+                    append(" · RMS ")
+                    append((state.micLevel.coerceIn(0f, 1f) * 100).toInt())
+                    append("% · ")
+                    append(if (state.vadSpeech) "VAD speech" else state.vadLine.ifBlank { "VAD idle" })
+                },
+            )
+            StatusLine("STT Engine", state.sttEngine.ifBlank { state.sttLine })
+            if (state.sttError.isNotBlank()) StatusLine("STT last error", state.sttError)
+            StatusLine("Vision Engine", "${state.modelLine} · ${state.inferenceLine}")
+            if (state.visionError.isNotBlank()) StatusLine("Vision last error", state.visionError)
+            Spacer(Modifier.height(8.dp))
+            VoxPrimaryButton(
+                text = if (state.selfTestBusy) "Running self-test…" else "Run self-test",
+                onClick = actions.onSelfTest,
+                enabled = !state.selfTestBusy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (state.selfTestReport.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(state.selfTestReport, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+            }
             Spacer(Modifier.height(8.dp))
             VoxTextButton("Accessibility", actions.onAccessibility, Modifier.fillMaxWidth())
             VoxTextButton("Microphone and notifications", actions.onPermissions, Modifier.fillMaxWidth())
