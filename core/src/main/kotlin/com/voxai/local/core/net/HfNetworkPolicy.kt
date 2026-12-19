@@ -9,7 +9,7 @@ package com.voxai.local.core.net
  * instead of accepting an automatic redirect.
  */
 object HfNetworkPolicy {
-    const val USER_AGENT = "VoxAI/1.2.1"
+    const val USER_AGENT = "VoxAI/1.2.2"
     const val MAX_REDIRECTS = 5
     val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 

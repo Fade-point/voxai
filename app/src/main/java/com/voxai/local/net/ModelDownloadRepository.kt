@@ -31,7 +31,8 @@ data class TransferTick(
  * User-started model downloads.
  *
  * Nothing here runs unless a screen calls it. Files land in the repository
- * only after the size and SHA-256 match. A cancel deletes the partial.
+ * only after the size and SHA-256 match. A cancel deletes the `.part` file.
+ * A transient drop leaves `.part` so the next tap can resume with Range.
  */
 class ModelDownloadRepository(
     context: Context,
@@ -46,6 +47,7 @@ class ModelDownloadRepository(
     }
 
     fun search(query: String): List<HfModelCard> {
+        cancel.set(false)
         val text = http.getText(endpoint("/api/models?${hfSearchQuery(query)}")) { cancel.get() }
         return HfIndexParser.search(text)
     }
@@ -64,7 +66,7 @@ class ModelDownloadRepository(
         }
         files.forEachIndexed { index, file ->
             if (cancel.get()) {
-                models.sweepPartials()
+                models.sweepDownloadParts()
                 return "Download cancelled."
             }
             if (models.matchesStored(file.kind, file.sha256, file.bytes)) {
@@ -143,9 +145,9 @@ class ModelDownloadRepository(
         count: Int,
         onProgress: (TransferTick) -> Unit,
     ): String? {
-        val partial = models.partialFile(kind)
+        val partial = models.downloadPartFile(kind)
         return try {
-            val downloaded = http.download(url, partial, { cancel.get() }) { read ->
+            val downloaded = http.download(url, partial, expectedBytes, { cancel.get() }) { read ->
                 onProgress(TransferTick(label, index, count, read, expectedBytes))
             }
             if (expectedBytes > 0L && downloaded.bytes != expectedBytes) {
@@ -162,19 +164,22 @@ class ModelDownloadRepository(
                 return "SHA-256 does not match the file."
             }
             when (val stored = models.commit(kind, partial, pinned)) {
-                is ImportResult.Failed -> stored.message
+                is ImportResult.Failed -> {
+                    partial.delete()
+                    stored.message
+                }
                 is ImportResult.Stored -> {
                     onProgress(TransferTick(label, index, count, stored.bytes, expectedBytes.coerceAtLeast(stored.bytes)))
                     null
                 }
             }
         } catch (error: Exception) {
-            partial.delete()
             if (cancel.get() || error.message == "cancelled") {
-                models.sweepPartials()
+                partial.delete()
+                models.sweepDownloadParts()
                 "Download cancelled."
             } else {
-                "Download failed."
+                "Download paused. Tap install to resume."
             }
         }
     }

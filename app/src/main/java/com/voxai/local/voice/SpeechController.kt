@@ -2,6 +2,8 @@ package com.voxai.local.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.voxai.local.core.voice.EarconSession
 import com.voxai.local.core.voice.ListenSession
 import com.voxai.local.core.voice.QuietListen
 import java.util.ArrayDeque
@@ -52,7 +55,18 @@ class SpeechController(
     private val pending = ArrayDeque<String>()
     private var restart: Runnable? = null
     private val earcon = EarconGuard(appContext)
-    private val restoreEarcon = Runnable { earcon.restore() }
+    private val earconSession = EarconSession()
+    private val restoreEarcon = Runnable {
+        earcon.restore()
+        earconSession.onRestored()
+    }
+    private val watchdogEarcon = Runnable {
+        if (earconSession.onWatchdog() != null) earcon.restore()
+    }
+    private val micSource = RecognizerMicSource()
+    private var injectedAudio = false
+    private var audioSourceRejected = false
+    private var heardReady = false
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -112,8 +126,7 @@ class SpeechController(
         restart = null
         fluid.pause()
         destroyRecognizer()
-        main.removeCallbacks(restoreEarcon)
-        earcon.restore()
+        restoreEarconNow()
         tts?.stop()
     }
 
@@ -147,8 +160,12 @@ class SpeechController(
     }
 
     override fun onReadyForSpeech(params: Bundle?) {
+        heardReady = true
+        if (injectedAudio) return
+        val hold = earconSession.onReadyForSpeech() ?: return
+        main.removeCallbacks(watchdogEarcon)
         main.removeCallbacks(restoreEarcon)
-        earcon.restore()
+        main.postDelayed(restoreEarcon, hold.delayMs)
     }
 
     override fun onBeginningOfSpeech() = Unit
@@ -158,14 +175,24 @@ class SpeechController(
     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
     override fun onEndOfSpeech() {
+        dipEndEarcon()
         gate.shouldRestart(captureToken, ListenSession.EndKind.END_OF_SPEECH, null)
     }
 
     override fun onError(error: Int) {
         val token = captureToken
         if (!gate.isLive(token)) return
-        main.removeCallbacks(restoreEarcon)
-        earcon.restore()
+        restoreEarconNow()
+        if (injectedAudio && !heardReady &&
+            (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO)
+        ) {
+            audioSourceRejected = true
+            injectedAudio = false
+            micSource.stop()
+            destroyRecognizer()
+            if (!speaking) startRecognizer()
+            return
+        }
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             listener.onErrorCode(error)
             return
@@ -180,8 +207,7 @@ class SpeechController(
     override fun onResults(results: Bundle?) {
         val token = captureToken
         if (!gate.isLive(token)) return
-        main.removeCallbacks(restoreEarcon)
-        earcon.restore()
+        dipEndEarcon()
         val text = firstText(results)
         if (!text.isNullOrEmpty()) listener.onFinal(text)
         if (!speaking && gate.shouldRestart(token, ListenSession.EndKind.RESULT, null)) {
@@ -222,41 +248,102 @@ class SpeechController(
             return
         }
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).also {
+            recognizer = createRecognizer().also {
                 it.setRecognitionListener(this)
             }
         }
+        heardReady = false
+        val intent = recognizerIntent()
+        injectedAudio = attachInjectedAudio(intent)
         try {
-            earcon.silence()
-            main.removeCallbacks(restoreEarcon)
-            main.postDelayed(restoreEarcon, QuietListen.EARCON_RESTORE_MS)
-            recognizer?.startListening(recognizerIntent())
+            if (!injectedAudio) holdStartEarcon()
+            recognizer?.startListening(intent)
         } catch (_: SecurityException) {
-            earcon.restore()
+            micSource.stop()
+            injectedAudio = false
+            restoreEarconNow()
             listener.onErrorCode(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
         } catch (_: RuntimeException) {
-            earcon.restore()
+            micSource.stop()
+            injectedAudio = false
+            restoreEarconNow()
         }
     }
 
+    private fun createRecognizer(): SpeechRecognizer {
+        if (SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)) {
+            try {
+                return SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            } catch (_: RuntimeException) {
+                // Fall through to the default recognizer.
+            }
+        }
+        return SpeechRecognizer.createSpeechRecognizer(appContext)
+    }
+
+    /**
+     * API 33+ can feed our own AudioRecord pipe so the recognition service
+     * never opens the mic and never plays the start earcon. If the service
+     * rejects that extra, [onError] retries with [EarconGuard].
+     */
+    private fun attachInjectedAudio(intent: Intent): Boolean {
+        if (audioSourceRejected || Build.VERSION.SDK_INT < 33) return false
+        val readSide = micSource.start() ?: return false
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readSide)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
+        return true
+    }
+
+    private fun holdStartEarcon() {
+        earcon.silence()
+        earconSession.onStartListening()
+        main.removeCallbacks(restoreEarcon)
+        main.removeCallbacks(watchdogEarcon)
+        main.postDelayed(watchdogEarcon, QuietListen.EARCON_RESTORE_MS)
+    }
+
+    private fun dipEndEarcon() {
+        if (injectedAudio) return
+        earcon.silence()
+        val hold = earconSession.onEndCue()
+        main.removeCallbacks(watchdogEarcon)
+        main.removeCallbacks(restoreEarcon)
+        main.postDelayed(restoreEarcon, hold.delayMs)
+    }
+
+    private fun restoreEarconNow() {
+        main.removeCallbacks(restoreEarcon)
+        main.removeCallbacks(watchdogEarcon)
+        earconSession.onErrorOrStop()
+        earcon.restore()
+        micSource.stop()
+        injectedAudio = false
+    }
+
     private fun stopRecognizer() {
+        dipEndEarcon()
         try {
             recognizer?.stopListening()
             recognizer?.cancel()
         } catch (_: RuntimeException) {
             // The recognizer can already be gone.
         }
+        micSource.stop()
     }
 
     /** Cancel and destroy on this thread. Callers already run on the main looper. */
     private fun destroyRecognizer() {
         val current = recognizer ?: return
         recognizer = null
+        dipEndEarcon()
         try {
             current.stopListening()
         } catch (_: RuntimeException) {
             // Already idle.
         }
+        micSource.stop()
         try {
             current.cancel()
         } catch (_: RuntimeException) {

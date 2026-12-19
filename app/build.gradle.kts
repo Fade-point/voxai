@@ -180,6 +180,7 @@ val allowedPermissions = setOf(
     "android.permission.RECORD_AUDIO",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.MODIFY_AUDIO_SETTINGS",

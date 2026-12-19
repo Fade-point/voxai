@@ -6,4 +6,7 @@
     <string name="notification_channel">VoxAI session</string>
     <string name="notification_text">Listening. Stop ends the session.</string>
     <string name="notification_stop">Stop</string>
+    <string name="download_channel">VoxAI downloads</string>
+    <string name="download_text">Downloading models</string>
+    <string name="download_cancel">Cancel</string>
 </resources>

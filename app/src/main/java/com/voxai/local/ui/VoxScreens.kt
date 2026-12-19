@@ -87,6 +87,7 @@ data class HomeActions(
     val onResetGuide: () -> Unit,
     val onShowOverlay: () -> Unit,
     val onHideOverlay: () -> Unit,
+    val onInstallFluid: () -> Unit,
 )
 
 /** Destinations opened from the top-corner hamburger. */
@@ -216,6 +217,7 @@ private fun VoxTab.label(): String = when (this) {
 @Composable
 fun VoxHome(
     state: VoxUiState,
+    setup: ModelSetupUi,
     posture: FoldDecision,
     actions: HomeActions,
     themeMode: ThemeMode,
@@ -236,6 +238,7 @@ fun VoxHome(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Header(posture)
+                FluidPromptCard(setup, actions)
                 ListenCard(state, actions)
                 CommandCard(actions)
                 StatusCard(state, actions)
@@ -254,6 +257,7 @@ fun VoxHome(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Header(posture)
+                    FluidPromptCard(setup, actions)
                     ListenCard(state, actions)
                     CommandCard(actions)
                 }
@@ -277,6 +281,7 @@ fun VoxHome(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Header(posture)
+                    FluidPromptCard(setup, actions)
                     StatusCard(state, actions)
                 }
                 Spacer(Modifier.height(28.dp))
@@ -312,6 +317,33 @@ private fun Header(posture: FoldDecision) {
 private fun ThemeCard(mode: ThemeMode, onTheme: (ThemeMode) -> Unit) {
     SoftCard {
         ThemeSelector(mode = mode, onSelect = onTheme)
+    }
+}
+
+@Composable
+private fun FluidPromptCard(setup: ModelSetupUi, actions: HomeActions) {
+    if (setup.activeSpeech) return
+    val scheme = MaterialTheme.colorScheme
+    SoftCard {
+        Text(
+            "Install Fluid Speech Pro for 100% local, zero-beep voice recognition",
+            style = MaterialTheme.typography.titleMedium,
+            color = scheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Android speech still works. Fluid stays on this phone and does not play the system mic cue.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        VoxPrimaryButton(
+            text = if (setup.busy) "Downloading…" else "Install Fluid Speech Pro",
+            onClick = actions.onInstallFluid,
+            enabled = !setup.busy,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+        )
     }
 }
 

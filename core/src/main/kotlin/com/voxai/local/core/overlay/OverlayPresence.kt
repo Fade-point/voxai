@@ -44,20 +44,23 @@ class OverlayPresence {
 
 /** What a tap on the pill asks the runtime to do. */
 enum class PillAction {
+    START,
     STOP,
     CLOSE,
 }
 
 /** Result of [PillAction]. Close always stops capture and dismisses the overlay. */
 data class PillCommand(
+    val startListening: Boolean,
     val stopListening: Boolean,
     val dismissOverlay: Boolean,
 )
 
-/** Maps pill buttons onto stop and dismiss. */
+/** Maps pill buttons onto start, stop, and dismiss. */
 object PillActions {
     fun command(action: PillAction): PillCommand = when (action) {
-        PillAction.STOP -> PillCommand(stopListening = true, dismissOverlay = false)
-        PillAction.CLOSE -> PillCommand(stopListening = true, dismissOverlay = true)
+        PillAction.START -> PillCommand(startListening = true, stopListening = false, dismissOverlay = false)
+        PillAction.STOP -> PillCommand(startListening = false, stopListening = true, dismissOverlay = false)
+        PillAction.CLOSE -> PillCommand(startListening = false, stopListening = true, dismissOverlay = true)
     }
 }

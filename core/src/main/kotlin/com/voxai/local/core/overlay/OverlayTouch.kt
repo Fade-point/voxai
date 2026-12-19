@@ -22,4 +22,17 @@ object OverlayTouch {
     fun pillShowsListening(listening: Boolean, stopped: Boolean): Boolean {
         return listening && !stopped
     }
+
+    /**
+     * A button click fires only when the finger lifts inside the button.
+     * Dragging off before lift, or a cancel, must not call performClick.
+     */
+    fun buttonClickOnUp(liftedInside: Boolean, cancelled: Boolean): Boolean {
+        return liftedInside && !cancelled
+    }
+
+    /** Pressed state, and therefore the ripple, stays only while the finger is inside. */
+    fun buttonPressed(inside: Boolean, cancelled: Boolean): Boolean {
+        return inside && !cancelled
+    }
 }

@@ -45,6 +45,7 @@ class OverlayPresenceTest {
         assertTrue(presence.mayAttach())
 
         val close = PillActions.command(PillAction.CLOSE)
+        assertFalse(close.startListening)
         assertTrue(close.stopListening)
         assertTrue(close.dismissOverlay)
         presence.requestHide()
@@ -62,8 +63,14 @@ class OverlayPresenceTest {
     @Test
     fun stopLeavesTheOverlayEligibleToStayVisible() {
         val stop = PillActions.command(PillAction.STOP)
+        assertFalse(stop.startListening)
         assertTrue(stop.stopListening)
         assertFalse(stop.dismissOverlay)
+
+        val start = PillActions.command(PillAction.START)
+        assertTrue(start.startListening)
+        assertFalse(start.stopListening)
+        assertFalse(start.dismissOverlay)
 
         val presence = OverlayPresence()
         presence.markAttached()

@@ -4,6 +4,8 @@
 -keep class com.voxai.local.service.VoxSessionService { *; }
 -keep class com.voxai.local.service.VoxTileService { *; }
 -keep class com.voxai.local.service.StopActionReceiver { *; }
+-keep class com.voxai.local.service.ModelDownloadService { *; }
+-keep class com.voxai.local.service.DownloadCancelReceiver { *; }
 
 -keepclassmembers class com.voxai.local.vision.NativeLlamaRuntime {
     native <methods>;

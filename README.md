@@ -2,9 +2,9 @@
 
 VoxAI is a local voice controller for the Samsung Galaxy Z Fold 8. Speech, screenshots, and commands stay on the phone. Model files download only when you tap install, and only from Hugging Face.
 
-Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.2.1 · `versionCode` 5
+Package `com.voxai.local` · minSdk 31 · targetSdk 35 · compileSdk 35 · `arm64-v8a` only · `versionName` 1.2.2 · `versionCode` 6
 
-The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.2.1` (`versionCode` 5). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The tagged release is [`v1.1.0`](https://github.com/Fade-point/voxai/releases/tag/v1.1.0). This tree is `1.2.2` (`versionCode` 6). Version numbers live in [`version.properties`](version.properties). Behavior and safety rules are specified in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY.md`](SECURITY.md). Contributor workflow is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## What it does
 
@@ -31,7 +31,7 @@ Jetpack WindowManager reports the hinge. `MainActivity` lists `screenSize|smalle
 
 The main surface uses a top app bar with a hamburger in the top-right corner. The menu opens Home / Controls, Local Models, Settings & Appearance, and Permissions / Diagnostics. The same menu is used on the 5.5" cover and the 7.6" inner screen, and the selected section survives a fold. Settings holds the Bright / Dark / System control. System follows the phone. The choice is stored in `voxai_prefs` on the device. Listening stays quiet: no start or stop chime, and unmatched speech is not spoken back.
 
-The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, Stop, and Close. Drag the text area to move the pill. Stop, a spoken "stop", the notification action, the Quick Settings tile, and the in-app Stop button all end the session, release the microphone, and leave the pill idle. Close does the same and removes the pill until Show overlay, Start Listening, or the Quick Settings tile brings it back. They do not flash the screen red and they do not start listening again. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
+The accessibility service draws a pill at the top center. Bright and Dark each have their own surface and text colors. It shows a waveform while listening, the live transcript, a latency line (`Intent: X ms, UI: Y ms` or `Answered - X ms`), an answer card, Start or Stop, and Close. The pill button reads Start while idle and Stop while listening. Drag the text area to move the pill. Stop, a spoken "stop", the notification action, the Quick Settings tile, and the in-app Stop button all end the session, release the microphone, and leave the pill idle with Start. Close does the same and removes the pill until Show overlay, Start Listening, or the Quick Settings tile brings it back. They do not flash the screen red and they do not start listening again. A separate click-through overlay draws a blue circle with a white border and a dark halo when VoxAI taps, and a red circle with a yellow arrow for "where is …" without tapping.
 
 ## Module map
 
@@ -70,7 +70,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ## Build and test
 
 ```sh
-./gradlew test verifyNoForbiddenPermissions assembleRelease
+./gradlew test verifyNoForbiddenPermissions verifyNetworkBoundary assembleRelease
 ```
 
 - `test` runs the JVM tests in `core/src/test` (`RouterPlannerTest`, `TreeSafetyTest`, `VisionFoldSafetyTest`, `ThemeContrastTest`, `ListenSessionTest`).

@@ -60,6 +60,7 @@ class VoxAccessibilityService : AccessibilityService(), A11yBridge, OverlayHost 
         super.onServiceConnected()
         tornDown = false
         val overlay = OverlayController(this, OverlayWindowKind.ACCESSIBILITY)
+        overlay.onStart = { runtime.startListening() }
         overlay.onStop = { runtime.stopListening() }
         overlay.onClose = { runtime.closeOverlay() }
         overlays = overlay
